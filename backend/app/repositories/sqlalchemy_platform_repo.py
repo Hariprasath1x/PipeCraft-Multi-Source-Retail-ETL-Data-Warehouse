@@ -372,9 +372,13 @@ class SqlAlchemyPlatformRepository:
             conn.execute(stmt)
         return record
 
-    def get_pending_upload(self, upload_token: str) -> PendingUploadRecord | None:
+    def get_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> PendingUploadRecord | None:
         stmt = select(pending_uploads_table).where(
-            pending_uploads_table.c.upload_token == upload_token
+            pending_uploads_table.c.workspace_id == workspace_id,
+            pending_uploads_table.c.project_id == project_id,
+            pending_uploads_table.c.upload_token == upload_token,
         )
         with self._engine.connect() as conn:
             r = conn.execute(stmt).fetchone()
@@ -394,14 +398,21 @@ class SqlAlchemyPlatformRepository:
             else None,
         )
 
-    def mark_upload_received(self, upload_token: str, size_bytes: int) -> None:
+    def mark_upload_received(
+        self, workspace_id: int, project_id: int, upload_token: str, size_bytes: int
+    ) -> bool:
         stmt = (
             update(pending_uploads_table)
-            .where(pending_uploads_table.c.upload_token == upload_token)
+            .where(
+                pending_uploads_table.c.workspace_id == workspace_id,
+                pending_uploads_table.c.project_id == project_id,
+                pending_uploads_table.c.upload_token == upload_token,
+            )
             .values(uploaded_size_bytes=size_bytes)
         )
         with self._engine.begin() as conn:
-            conn.execute(stmt)
+            res = conn.execute(stmt)
+        return res.rowcount > 0
 
     def create_dataset(self, record: DatasetRecord) -> DatasetRecord:
         stmt = (
@@ -440,9 +451,12 @@ class SqlAlchemyPlatformRepository:
             rows = conn.execute(stmt).all()
         return [_row_to_dataset(r) for r in rows]
 
-    def get_dataset(self, workspace_id: int, dataset_id: int) -> DatasetRecord | None:
+    def get_dataset(
+        self, workspace_id: int, project_id: int, dataset_id: int
+    ) -> DatasetRecord | None:
         stmt = select(datasets_table).where(
             datasets_table.c.workspace_id == workspace_id,
+            datasets_table.c.project_id == project_id,
             datasets_table.c.dataset_id == dataset_id,
         )
         with self._engine.connect() as conn:
@@ -452,6 +466,7 @@ class SqlAlchemyPlatformRepository:
     def update_dataset_mapping(
         self,
         workspace_id: int,
+        project_id: int,
         dataset_id: int,
         mapping: dict[str, str],
         status: DatasetStatus,
@@ -460,6 +475,7 @@ class SqlAlchemyPlatformRepository:
             update(datasets_table)
             .where(
                 datasets_table.c.workspace_id == workspace_id,
+                datasets_table.c.project_id == project_id,
                 datasets_table.c.dataset_id == dataset_id,
             )
             .values(column_mapping_json=dict(mapping), status=status)

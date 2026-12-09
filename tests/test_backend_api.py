@@ -150,9 +150,10 @@ def test_csv_upload_preview_and_column_mapping_flow(api_client: TestClient) -> N
     assert dataset["row_count"] == 2
     assert dataset["status"] == "uploaded"
 
-    # 4. Preview & suggested mapping
+    # 4. Preview & suggested mapping (project-scoped)
     preview_res = api_client.get(
-        f"/api/v1/datasets/{dataset['dataset_id']}/preview", headers=headers
+        f"/api/v1/projects/{project_id}/datasets/{dataset['dataset_id']}/preview",
+        headers=headers,
     )
     assert preview_res.status_code == 200
     preview = preview_res.json()
@@ -161,7 +162,7 @@ def test_csv_upload_preview_and_column_mapping_flow(api_client: TestClient) -> N
 
     # 5. Incomplete mapping keeps status uploaded and lists missing required fields
     incomplete_res = api_client.post(
-        f"/api/v1/datasets/{dataset['dataset_id']}/mapping",
+        f"/api/v1/projects/{project_id}/datasets/{dataset['dataset_id']}/mapping",
         json={"mapping": {"customer_id": "customer_id"}},
         headers=headers,
     )
@@ -171,13 +172,43 @@ def test_csv_upload_preview_and_column_mapping_flow(api_client: TestClient) -> N
 
     # 6. Complete mapping sets status mapped
     complete_res = api_client.post(
-        f"/api/v1/datasets/{dataset['dataset_id']}/mapping",
+        f"/api/v1/projects/{project_id}/datasets/{dataset['dataset_id']}/mapping",
         json={"mapping": preview["suggested_mapping"]},
         headers=headers,
     )
     assert complete_res.status_code == 200
     assert complete_res.json()["status"] == "mapped"
     assert complete_res.json()["missing_required_fields"] == []
+
+    # 7. Same-workspace Project B cannot access or mutate Project A's dataset or upload token
+    proj_b = api_client.post(
+        "/api/v1/projects",
+        json={"name": "Project B"},
+        headers=headers,
+    ).json()["project_id"]
+    assert (
+        api_client.get(
+            f"/api/v1/projects/{proj_b}/datasets/{dataset['dataset_id']}/preview",
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        api_client.post(
+            f"/api/v1/projects/{proj_b}/datasets/{dataset['dataset_id']}/mapping",
+            json={"mapping": preview["suggested_mapping"]},
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        api_client.put(
+            f"/api/v1/projects/{proj_b}/datasets/upload/{upload_meta['upload_token']}",
+            files={"file": ("customers.csv", csv_bytes, "text/csv")},
+            headers=headers,
+        ).status_code
+        == 404
+    )
 
 
 def test_upload_rejects_non_csv_oversized_and_empty_files(api_client: TestClient) -> None:

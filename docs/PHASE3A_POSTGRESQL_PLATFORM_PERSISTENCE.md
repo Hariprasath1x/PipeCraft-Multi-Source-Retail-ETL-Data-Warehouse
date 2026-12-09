@@ -27,15 +27,18 @@
 - `BackendSettings.from_env()` (`backend/app/config.py`) validates `PLATFORM_PERSISTENCE` is `"memory"` or `"postgres"`.
 - `get_platform_repo()` (`backend/app/dependencies.py`) instantiates `SqlAlchemyPlatformRepository` in `"postgres"` mode and **never** falls back silently to `"memory"`.
 - FastAPI `lifespan` (`backend/app/main.py`) runs `verify_schema_ready()` (read-only `SELECT to_regclass(...)`) when `PLATFORM_PERSISTENCE=postgres`, failing clearly if PostgreSQL is unreachable or unmigrated without ever creating or altering tables at startup.
-- **Workspace/Project Isolation**: Every project and dataset read/update/delete filters explicitly by `workspace_id` (and `project_id`), never by `dataset_id` or `project_id` alone.
+- **Workspace/Project Isolation**: Every project, pending-upload, and dataset read/update/delete filters explicitly by `(workspace_id, project_id)` (never by `dataset_id`, `upload_token`, or `project_id` alone):
+  - `get_pending_upload(workspace_id, project_id, upload_token)` and `mark_upload_received(workspace_id, project_id, upload_token, size_bytes) -> bool` enforce `(workspace_id, project_id)` ownership and verify `rowcount > 0` on updates.
+  - `get_dataset(workspace_id, project_id, dataset_id)` and `update_dataset_mapping(workspace_id, project_id, dataset_id, mapping, status)` enforce `(workspace_id, project_id)` ownership.
+  - Dataset preview and column-mapping routes (`GET /api/v1/projects/{project_id}/datasets/{dataset_id}/preview` and `POST /api/v1/projects/{project_id}/datasets/{dataset_id}/mapping`) enforce project ownership via `Depends(require_project_access)` before accessing or mutating datasets.
 
 ---
 
 ## 4. Verification Results
 
-- **Python Pytest Suite (`.venv/bin/pytest`)**: **51 passed, 0 failed in 2.72s** (including 4 new PostgreSQL integration tests in `tests/test_postgres_platform_repo.py` covering CRUD persistence across separate repo instances, cross-workspace isolation, FastAPI `TestClient` E2E with `SqlAlchemyPlatformRepository`, and unreachable-DB startup failure).
+- **Python Pytest Suite (`.venv/bin/pytest`)**: **52 passed, 1 warning in 2.85s** (including 5 PostgreSQL integration tests in `tests/test_postgres_platform_repo.py` covering CRUD persistence across separate repo instances, cross-workspace isolation, same-workspace cross-project dataset/pending-upload isolation, FastAPI `TestClient` E2E with `SqlAlchemyPlatformRepository`, and unreachable-DB startup failure, plus in-memory cross-project tests in `tests/test_backend_api.py`).
 - **CLI Incremental Check (`pipecraft_test`)**: `DB_NAME=pipecraft_test .venv/bin/python -m src.main run --mode incremental` completed `run_id=1` (`status=success`).
-- **Frontend (`frontend/`)**: `npm run build` (`1.90s`), `npm run lint` (`0` errors), `npm test` (**4 passed in 1.59s**).
+- **Frontend (`frontend/`)**: `npm run build` (`1.92s`), `npm run lint` (`0` errors), `npm test` (**4 passed in 1.56s**).
 - **Production `pipecraft` DB**: Untouched (`prod_max_run=8`, `prod_runs=8`).
 
 ---

@@ -160,9 +160,10 @@ export const datasetsApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  preview: (datasetId: number) => request<DatasetPreview>(`/datasets/${datasetId}/preview`),
-  saveMapping: (datasetId: number, mapping: Record<string, string>) =>
-    request<ColumnMappingResponse>(`/datasets/${datasetId}/mapping`, {
+  preview: (projectId: number, datasetId: number) =>
+    request<DatasetPreview>(`/projects/${projectId}/datasets/${datasetId}/preview`),
+  saveMapping: (projectId: number, datasetId: number, mapping: Record<string, string>) =>
+    request<ColumnMappingResponse>(`/projects/${projectId}/datasets/${datasetId}/mapping`, {
       method: 'POST',
       body: JSON.stringify({ mapping }),
     }),

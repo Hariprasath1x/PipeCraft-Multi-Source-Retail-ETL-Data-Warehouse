@@ -96,19 +96,26 @@ class PlatformRepository(Protocol):
 
     def create_pending_upload(self, record: PendingUploadRecord) -> PendingUploadRecord: ...
 
-    def get_pending_upload(self, upload_token: str) -> PendingUploadRecord | None: ...
+    def get_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> PendingUploadRecord | None: ...
 
-    def mark_upload_received(self, upload_token: str, size_bytes: int) -> None: ...
+    def mark_upload_received(
+        self, workspace_id: int, project_id: int, upload_token: str, size_bytes: int
+    ) -> bool: ...
 
     def create_dataset(self, record: DatasetRecord) -> DatasetRecord: ...
 
     def list_datasets(self, workspace_id: int, project_id: int) -> list[DatasetRecord]: ...
 
-    def get_dataset(self, workspace_id: int, dataset_id: int) -> DatasetRecord | None: ...
+    def get_dataset(
+        self, workspace_id: int, project_id: int, dataset_id: int
+    ) -> DatasetRecord | None: ...
 
     def update_dataset_mapping(
         self,
         workspace_id: int,
+        project_id: int,
         dataset_id: int,
         mapping: dict[str, str],
         status: DatasetStatus,
@@ -231,15 +238,32 @@ class InMemoryPlatformRepository:
             self._pending_uploads[record.upload_token] = record
             return record
 
-    def get_pending_upload(self, upload_token: str) -> PendingUploadRecord | None:
-        with self._lock:
-            return self._pending_uploads.get(upload_token)
-
-    def mark_upload_received(self, upload_token: str, size_bytes: int) -> None:
+    def get_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> PendingUploadRecord | None:
         with self._lock:
             pending = self._pending_uploads.get(upload_token)
-            if pending:
-                pending.uploaded_size_bytes = size_bytes
+            if (
+                pending is None
+                or pending.workspace_id != workspace_id
+                or pending.project_id != project_id
+            ):
+                return None
+            return pending
+
+    def mark_upload_received(
+        self, workspace_id: int, project_id: int, upload_token: str, size_bytes: int
+    ) -> bool:
+        with self._lock:
+            pending = self._pending_uploads.get(upload_token)
+            if (
+                pending is None
+                or pending.workspace_id != workspace_id
+                or pending.project_id != project_id
+            ):
+                return False
+            pending.uploaded_size_bytes = size_bytes
+            return True
 
     def create_dataset(self, record: DatasetRecord) -> DatasetRecord:
         with self._lock:
@@ -261,23 +285,26 @@ class InMemoryPlatformRepository:
                 reverse=True,
             )
 
-    def get_dataset(self, workspace_id: int, dataset_id: int) -> DatasetRecord | None:
+    def get_dataset(
+        self, workspace_id: int, project_id: int, dataset_id: int
+    ) -> DatasetRecord | None:
         with self._lock:
             ds = self._datasets.get(dataset_id)
-            if not ds or ds.workspace_id != workspace_id:
+            if not ds or ds.workspace_id != workspace_id or ds.project_id != project_id:
                 return None
             return ds
 
     def update_dataset_mapping(
         self,
         workspace_id: int,
+        project_id: int,
         dataset_id: int,
         mapping: dict[str, str],
         status: DatasetStatus,
     ) -> DatasetRecord | None:
         with self._lock:
             ds = self._datasets.get(dataset_id)
-            if not ds or ds.workspace_id != workspace_id:
+            if not ds or ds.workspace_id != workspace_id or ds.project_id != project_id:
                 return None
             ds.column_mapping = dict(mapping)
             ds.status = status

@@ -121,12 +121,8 @@ async def upload_local_dataset_file(
     repo: PlatformRepository = Depends(get_platform_repo),
     storage: StorageBackend = Depends(get_storage_backend),
 ) -> dict[str, int | str]:
-    pending = repo.get_pending_upload(upload_token)
-    if (
-        pending is None
-        or pending.workspace_id != project.workspace_id
-        or pending.project_id != project.project_id
-    ):
+    pending = repo.get_pending_upload(project.workspace_id, project.project_id, upload_token)
+    if pending is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload token not found.")
 
     if datetime.now(timezone.utc) > pending.expires_at:
@@ -142,7 +138,10 @@ async def upload_local_dataset_file(
         )
 
     stored = storage.put_bytes(pending.storage_key, content)
-    repo.mark_upload_received(upload_token, stored.size_bytes)
+    if not repo.mark_upload_received(
+        project.workspace_id, project.project_id, upload_token, stored.size_bytes
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload token not found.")
     return {"upload_token": upload_token, "size_bytes": stored.size_bytes}
 
 
@@ -158,12 +157,10 @@ def confirm_dataset_upload(
     repo: PlatformRepository = Depends(get_platform_repo),
     storage: StorageBackend = Depends(get_storage_backend),
 ) -> DatasetResponse:
-    pending = repo.get_pending_upload(payload.upload_token)
-    if (
-        pending is None
-        or pending.workspace_id != project.workspace_id
-        or pending.project_id != project.project_id
-    ):
+    pending = repo.get_pending_upload(
+        project.workspace_id, project.project_id, payload.upload_token
+    )
+    if pending is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload token not found.")
 
     if not storage.exists(pending.storage_key):
@@ -217,13 +214,16 @@ def list_project_datasets(
     ]
 
 
-@router.get("/datasets/{dataset_id}/preview", response_model=DatasetPreviewResponse)
+@router.get(
+    "/projects/{project_id}/datasets/{dataset_id}/preview",
+    response_model=DatasetPreviewResponse,
+)
 def preview_dataset(
     dataset_id: int,
-    current_user: UserRecord = Depends(get_current_user),
+    project: ProjectRecord = Depends(require_project_access),
     repo: PlatformRepository = Depends(get_platform_repo),
 ) -> DatasetPreviewResponse:
-    ds = repo.get_dataset(current_user.workspace_id, dataset_id)
+    ds = repo.get_dataset(project.workspace_id, project.project_id, dataset_id)
     if ds is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset not found.")
 
@@ -241,14 +241,18 @@ def preview_dataset(
     )
 
 
-@router.post("/datasets/{dataset_id}/mapping", response_model=ColumnMappingResponse)
+@router.post(
+    "/projects/{project_id}/datasets/{dataset_id}/mapping",
+    response_model=ColumnMappingResponse,
+)
 def save_dataset_mapping(
     dataset_id: int,
     payload: ColumnMappingRequest,
+    project: ProjectRecord = Depends(require_project_access),
     current_user: UserRecord = Depends(get_current_user),
     repo: PlatformRepository = Depends(get_platform_repo),
 ) -> ColumnMappingResponse:
-    ds = repo.get_dataset(current_user.workspace_id, dataset_id)
+    ds = repo.get_dataset(project.workspace_id, project.project_id, dataset_id)
     if ds is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset not found.")
 
@@ -261,11 +265,13 @@ def save_dataset_mapping(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     new_status = "mapped" if not missing_required else "uploaded"
-    repo.update_dataset_mapping(
-        current_user.workspace_id, dataset_id, payload.mapping, new_status
+    updated = repo.update_dataset_mapping(
+        project.workspace_id, project.project_id, dataset_id, payload.mapping, new_status
     )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset not found.")
     repo.record_audit_log(
-        current_user.workspace_id,
+        project.workspace_id,
         current_user.user_id,
         "dataset.mapped",
         "dataset",

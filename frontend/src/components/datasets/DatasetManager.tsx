@@ -33,8 +33,8 @@ export function DatasetManager({ projectId }: { projectId: number }) {
   })
 
   const { data: preview, isLoading: previewLoading } = useQuery({
-    queryKey: ['dataset-preview', activeDatasetId],
-    queryFn: () => datasetsApi.preview(activeDatasetId!),
+    queryKey: ['dataset-preview', projectId, activeDatasetId],
+    queryFn: () => datasetsApi.preview(projectId, activeDatasetId!),
     enabled: activeDatasetId !== null && !isPreviewMode,
   })
 
@@ -63,7 +63,7 @@ export function DatasetManager({ projectId }: { projectId: number }) {
   })
 
   const mappingMutation = useMutation({
-    mutationFn: () => datasetsApi.saveMapping(activeDatasetId!, mappingDraft),
+    mutationFn: () => datasetsApi.saveMapping(projectId, activeDatasetId!, mappingDraft),
     onSuccess: (res) => {
       if (res.missing_required_fields.length > 0) {
         setMappingMessage(
@@ -73,7 +73,7 @@ export function DatasetManager({ projectId }: { projectId: number }) {
         setMappingMessage('Column mapping saved and validated.')
       }
       void queryClient.invalidateQueries({ queryKey: ['datasets', projectId] })
-      void queryClient.invalidateQueries({ queryKey: ['dataset-preview', activeDatasetId] })
+      void queryClient.invalidateQueries({ queryKey: ['dataset-preview', projectId, activeDatasetId] })
     },
     onError: (err) => {
       setMappingMessage(err instanceof ApiClientError ? err.detail : 'Mapping validation failed.')

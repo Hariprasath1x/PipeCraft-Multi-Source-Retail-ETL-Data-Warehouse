@@ -60,7 +60,10 @@ def test_postgres_repo_crud_persistence_and_audit_logs(test_db_engine) -> None:
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
         )
     )
-    repo1.mark_upload_received(pending.upload_token, 128)
+    received_ok = repo1.mark_upload_received(
+        user.workspace_id, project.project_id, pending.upload_token, 128
+    )
+    assert received_ok is True
 
     ds = repo1.create_dataset(
         DatasetRecord(
@@ -80,7 +83,11 @@ def test_postgres_repo_crud_persistence_and_audit_logs(test_db_engine) -> None:
         )
     )
     repo1.update_dataset_mapping(
-        user.workspace_id, ds.dataset_id, {"customer_id": "customer_id"}, "mapped"
+        user.workspace_id,
+        project.project_id,
+        ds.dataset_id,
+        {"customer_id": "customer_id"},
+        "mapped",
     )
     repo1.record_audit_log(
         user.workspace_id, user.user_id, "dataset.mapped", "dataset", str(ds.dataset_id)
@@ -96,7 +103,7 @@ def test_postgres_repo_crud_persistence_and_audit_logs(test_db_engine) -> None:
     assert fetched_proj is not None and fetched_proj.name == "Q1 Retail"
     assert repo2.count_datasets(user.workspace_id, project.project_id) == 1
 
-    fetched_ds = repo2.get_dataset(user.workspace_id, ds.dataset_id)
+    fetched_ds = repo2.get_dataset(user.workspace_id, project.project_id, ds.dataset_id)
     assert fetched_ds is not None and fetched_ds.status == "mapped"
     assert fetched_ds.column_mapping == {"customer_id": "customer_id"}
 
@@ -136,12 +143,76 @@ def test_postgres_repo_enforces_workspace_isolation(test_db_engine) -> None:
     assert repo.get_project(bob.workspace_id, alice_proj.project_id) is None
     assert repo.list_projects(bob.workspace_id) == []
     assert repo.soft_delete_project(bob.workspace_id, alice_proj.project_id) is False
-    assert repo.get_dataset(bob.workspace_id, alice_ds.dataset_id) is None
+    assert repo.get_dataset(bob.workspace_id, alice_proj.project_id, alice_ds.dataset_id) is None
     assert repo.list_datasets(bob.workspace_id, alice_proj.project_id) == []
     assert (
-        repo.update_dataset_mapping(bob.workspace_id, alice_ds.dataset_id, {"order_id": "order_id"}, "mapped")
+        repo.update_dataset_mapping(
+            bob.workspace_id,
+            alice_proj.project_id,
+            alice_ds.dataset_id,
+            {"order_id": "order_id"},
+            "mapped",
+        )
         is None
     )
+
+
+def test_postgres_repo_enforces_same_workspace_cross_project_isolation(test_db_engine) -> None:
+    repo = SqlAlchemyPlatformRepository(test_db_engine)
+    user = repo.create_user_and_workspace("multi@proj.test", hash_password("pass12345"), "Multi", None)
+    proj_a = repo.create_project(user.workspace_id, "Project A", None)
+    proj_b = repo.create_project(user.workspace_id, "Project B", None)
+
+    pending_a = repo.create_pending_upload(
+        PendingUploadRecord(
+            upload_token="tok_proj_a",
+            workspace_id=user.workspace_id,
+            project_id=proj_a.project_id,
+            dataset_type="customers",
+            original_filename="a.csv",
+            storage_key=f"workspaces/{user.workspace_id}/projects/{proj_a.project_id}/datasets/a.csv",
+            declared_size_bytes=64,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+        )
+    )
+
+    # Pending upload in Project A cannot be read or modified using Project B's scope
+    assert repo.get_pending_upload(user.workspace_id, proj_b.project_id, pending_a.upload_token) is None
+    assert (
+        repo.mark_upload_received(user.workspace_id, proj_b.project_id, pending_a.upload_token, 64)
+        is False
+    )
+    assert repo.get_pending_upload(user.workspace_id, proj_a.project_id, pending_a.upload_token) is not None
+
+    ds_a = repo.create_dataset(
+        DatasetRecord(
+            dataset_id=0,
+            workspace_id=user.workspace_id,
+            project_id=proj_a.project_id,
+            dataset_type="customers",
+            original_filename="a.csv",
+            storage_key=pending_a.storage_key,
+            file_size_bytes=64,
+            row_count=1,
+            status="uploaded",
+            detected_columns=[ColumnProfile(name="customer_id", detected_type="string", empty_count=0)],
+            duplicate_columns=[],
+            sample_records=[{"customer_id": "C-1"}],
+            suggested_mapping={},
+        )
+    )
+
+    # Dataset in Project A cannot be read or mapped using Project B's scope
+    assert repo.get_dataset(user.workspace_id, proj_b.project_id, ds_a.dataset_id) is None
+    assert (
+        repo.update_dataset_mapping(
+            user.workspace_id, proj_b.project_id, ds_a.dataset_id, {"customer_id": "customer_id"}, "mapped"
+        )
+        is None
+    )
+    # Project A's dataset remains untouched
+    ds_a_after = repo.get_dataset(user.workspace_id, proj_a.project_id, ds_a.dataset_id)
+    assert ds_a_after is not None and ds_a_after.status == "uploaded" and ds_a_after.column_mapping == {}
 
 
 def test_fastapi_end_to_end_with_postgres_repository(test_db_engine, tmp_path: Path) -> None:
@@ -187,7 +258,7 @@ def test_fastapi_end_to_end_with_postgres_repository(test_db_engine, tmp_path: P
         assert conf.status_code == 201
         did = conf.json()["dataset_id"]
 
-        prev = client.get(f"/api/v1/datasets/{did}/preview", headers=headers)
+        prev = client.get(f"/api/v1/projects/{pid}/datasets/{did}/preview", headers=headers)
         assert prev.status_code == 200
         assert prev.json()["total_row_count"] == 1
 
