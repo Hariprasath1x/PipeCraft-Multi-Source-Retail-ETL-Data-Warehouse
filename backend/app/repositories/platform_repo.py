@@ -18,6 +18,68 @@ from backend.app.schemas.datasets import ColumnProfile, DatasetStatus, DatasetTy
 from backend.app.schemas.projects import JobStatus
 
 
+ACTIVE_JOB_STATUSES: tuple[str, ...] = (
+    "queued",
+    "validating",
+    "extracting",
+    "transforming",
+    "loading",
+)
+
+
+class ActiveJobExistsError(ValueError):
+    """Raised when an active ETL job already exists for a project."""
+
+
+@dataclass
+class JobRecord:
+    job_id: int
+    workspace_id: int
+    project_id: int
+    run_id: int | None
+    execution_mode: str
+    status: JobStatus
+    current_stage: str
+    records_processed: int
+    records_accepted: int
+    records_rejected: int
+    error_message: str | None
+    attempt_count: int
+    max_attempts: int
+    worker_heartbeat_at: datetime | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+
+
+@dataclass
+class DashboardRunItem:
+    run_id: int
+    run_code: str
+    project_id: int
+    project_name: str
+    execution_mode: str
+    status: JobStatus
+    current_stage: str | None
+    records_processed: int
+    records_accepted: int
+    records_rejected: int
+    started_at: datetime
+    finished_at: datetime | None
+    error_message: str | None
+
+
+@dataclass
+class DashboardSummaryData:
+    total_runs: int
+    successful_runs: int
+    failed_runs: int
+    total_records_processed: int
+    total_records_rejected: int
+    latest_status: JobStatus | None
+    recent_runs: list[DashboardRunItem]
+
+
 @dataclass
 class UserRecord:
     user_id: int
@@ -130,6 +192,30 @@ class PlatformRepository(Protocol):
         resource_id: str | None = None,
     ) -> None: ...
 
+    def create_job(
+        self,
+        workspace_id: int,
+        project_id: int,
+        execution_mode: str,
+        max_attempts: int = 3,
+    ) -> JobRecord: ...
+
+    def list_jobs(
+        self, workspace_id: int, project_id: int, limit: int = 50
+    ) -> list[JobRecord]: ...
+
+    def get_job(
+        self, workspace_id: int, project_id: int, job_id: int
+    ) -> JobRecord | None: ...
+
+    def get_project_last_job(
+        self, workspace_id: int, project_id: int
+    ) -> JobRecord | None: ...
+
+    def get_dashboard_summary(
+        self, workspace_id: int, limit_runs: int = 10
+    ) -> DashboardSummaryData: ...
+
 
 class InMemoryPlatformRepository:
     """Thread-safe in-memory repository used before Phase 2B platform.* DDL migration."""
@@ -140,10 +226,12 @@ class InMemoryPlatformRepository:
         self._next_workspace_id = 2  # reserve 1 for CLI default workspace
         self._next_project_id = 2  # reserve 1 for CLI default project
         self._next_dataset_id = 1
+        self._next_job_id = 1
         self._users: dict[int, UserRecord] = {}
         self._projects: dict[int, ProjectRecord] = {}
         self._pending_uploads: dict[str, PendingUploadRecord] = {}
         self._datasets: dict[int, DatasetRecord] = {}
+        self._jobs: dict[int, JobRecord] = {}
         self._audit_logs: list[dict[str, Any]] = []
 
     def create_user_and_workspace(
@@ -328,6 +416,113 @@ class InMemoryPlatformRepository:
                     "resource_id": resource_id,
                     "created_at": datetime.now(timezone.utc),
                 }
+            )
+
+    def create_job(
+        self,
+        workspace_id: int,
+        project_id: int,
+        execution_mode: str,
+        max_attempts: int = 3,
+    ) -> JobRecord:
+        with self._lock:
+            for existing in self._jobs.values():
+                if (
+                    existing.workspace_id == workspace_id
+                    and existing.project_id == project_id
+                    and existing.status in ACTIVE_JOB_STATUSES
+                ):
+                    raise ActiveJobExistsError("An active ETL job already exists for this project.")
+            job_id = self._next_job_id
+            self._next_job_id += 1
+            job = JobRecord(
+                job_id=job_id,
+                workspace_id=workspace_id,
+                project_id=project_id,
+                run_id=None,
+                execution_mode=execution_mode,
+                status="queued",
+                current_stage="queued",
+                records_processed=0,
+                records_accepted=0,
+                records_rejected=0,
+                error_message=None,
+                attempt_count=0,
+                max_attempts=max_attempts,
+                worker_heartbeat_at=None,
+                started_at=None,
+                finished_at=None,
+                created_at=datetime.now(timezone.utc),
+            )
+            self._jobs[job_id] = job
+            return job
+
+    def list_jobs(
+        self, workspace_id: int, project_id: int, limit: int = 50
+    ) -> list[JobRecord]:
+        with self._lock:
+            jobs = [
+                j
+                for j in self._jobs.values()
+                if j.workspace_id == workspace_id and j.project_id == project_id
+            ]
+            jobs.sort(key=lambda j: (j.created_at, j.job_id), reverse=True)
+            return jobs[:limit]
+
+    def get_job(
+        self, workspace_id: int, project_id: int, job_id: int
+    ) -> JobRecord | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.workspace_id != workspace_id or job.project_id != project_id:
+                return None
+            return job
+
+    def get_project_last_job(
+        self, workspace_id: int, project_id: int
+    ) -> JobRecord | None:
+        jobs = self.list_jobs(workspace_id, project_id, limit=1)
+        return jobs[0] if jobs else None
+
+    def get_dashboard_summary(
+        self, workspace_id: int, limit_runs: int = 10
+    ) -> DashboardSummaryData:
+        with self._lock:
+            ws_jobs = [j for j in self._jobs.values() if j.workspace_id == workspace_id]
+            ws_jobs.sort(key=lambda j: (j.created_at, j.job_id), reverse=True)
+            successful_runs = sum(1 for j in ws_jobs if j.status == "completed")
+            failed_runs = sum(1 for j in ws_jobs if j.status == "failed")
+            total_processed = sum(j.records_processed for j in ws_jobs)
+            total_rejected = sum(j.records_rejected for j in ws_jobs)
+            latest_status: JobStatus | None = ws_jobs[0].status if ws_jobs else None
+            recent_runs = []
+            for j in ws_jobs[:limit_runs]:
+                proj = self._projects.get(j.project_id)
+                recent_runs.append(
+                    DashboardRunItem(
+                        run_id=j.run_id or j.job_id,
+                        run_code=f"job-{j.job_id}",
+                        project_id=j.project_id,
+                        project_name=proj.name if proj else f"Project {j.project_id}",
+                        execution_mode=j.execution_mode,
+                        status=j.status,
+                        current_stage=j.current_stage,
+                        records_processed=j.records_processed,
+                        records_accepted=j.records_accepted,
+                        records_rejected=j.records_rejected,
+                        started_at=j.started_at or j.created_at,
+                        finished_at=j.finished_at,
+                        error_message=j.error_message,
+                    )
+                )
+            return DashboardSummaryData(
+                total_runs=len(ws_jobs),
+                successful_runs=successful_runs,
+                failed_runs=failed_runs,
+                total_records_processed=total_processed,
+                total_records_rejected=total_rejected,
+                latest_status=latest_status,
+                recent_runs=recent_runs,
             )
 
 

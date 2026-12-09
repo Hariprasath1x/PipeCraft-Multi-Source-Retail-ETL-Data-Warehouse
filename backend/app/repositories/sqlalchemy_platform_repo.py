@@ -26,14 +26,20 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from backend.app.repositories.platform_repo import (
+    ActiveJobExistsError,
+    DashboardRunItem,
+    DashboardSummaryData,
     DatasetRecord,
+    JobRecord,
     PendingUploadRecord,
     ProjectRecord,
     UserRecord,
 )
 from backend.app.schemas.datasets import ColumnProfile, DatasetStatus
+from backend.app.schemas.projects import JobStatus
 
 _platform_meta = MetaData(schema="platform")
+_metadata_meta = MetaData(schema="metadata")
 
 users_table = Table(
     "users",
@@ -113,6 +119,59 @@ audit_logs_table = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 
+etl_jobs_table = Table(
+    "etl_jobs",
+    _platform_meta,
+    Column("job_id", BigInteger, primary_key=True, autoincrement=True),
+    Column("workspace_id", BigInteger, nullable=False),
+    Column("project_id", BigInteger, nullable=False),
+    Column("run_id", BigInteger),
+    Column("execution_mode", String(32), nullable=False),
+    Column("status", String(32), nullable=False),
+    Column("current_stage", String(32), nullable=False),
+    Column("records_processed", Integer, nullable=False, default=0),
+    Column("records_accepted", Integer, nullable=False, default=0),
+    Column("records_rejected", Integer, nullable=False, default=0),
+    Column("error_message", Text),
+    Column("attempt_count", Integer, nullable=False, default=0),
+    Column("max_attempts", Integer, nullable=False, default=3),
+    Column("worker_heartbeat_at", DateTime(timezone=True)),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+etl_pipeline_runs_table = Table(
+    "etl_pipeline_runs",
+    _metadata_meta,
+    Column("run_id", BigInteger, primary_key=True),
+    Column("workspace_id", BigInteger, nullable=False),
+    Column("project_id", BigInteger, nullable=False),
+    Column("run_code", String(64), nullable=False),
+)
+
+
+def _row_to_job(row: Any) -> JobRecord:
+    return JobRecord(
+        job_id=int(row.job_id),
+        workspace_id=int(row.workspace_id),
+        project_id=int(row.project_id),
+        run_id=int(row.run_id) if row.run_id is not None else None,
+        execution_mode=str(row.execution_mode),
+        status=row.status,
+        current_stage=str(row.current_stage),
+        records_processed=int(row.records_processed),
+        records_accepted=int(row.records_accepted),
+        records_rejected=int(row.records_rejected),
+        error_message=row.error_message,
+        attempt_count=int(row.attempt_count),
+        max_attempts=int(row.max_attempts),
+        worker_heartbeat_at=row.worker_heartbeat_at,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        created_at=row.created_at,
+    )
+
 
 def _row_to_dataset(row: Any) -> DatasetRecord:
     return DatasetRecord(
@@ -146,7 +205,8 @@ class SqlAlchemyPlatformRepository:
             ready = conn.execute(
                 text(
                     "SELECT to_regclass('platform.users') IS NOT NULL "
-                    "AND to_regclass('platform.projects') IS NOT NULL;"
+                    "AND to_regclass('platform.projects') IS NOT NULL "
+                    "AND to_regclass('platform.etl_jobs') IS NOT NULL;"
                 )
             ).scalar_one()
         if ready is not True:
@@ -370,6 +430,7 @@ class SqlAlchemyPlatformRepository:
         )
         with self._engine.begin() as conn:
             conn.execute(stmt)
+
         return record
 
     def get_pending_upload(
@@ -502,3 +563,149 @@ class SqlAlchemyPlatformRepository:
         )
         with self._engine.begin() as conn:
             conn.execute(stmt)
+
+    def create_job(
+        self,
+        workspace_id: int,
+        project_id: int,
+        execution_mode: str,
+        max_attempts: int = 3,
+    ) -> JobRecord:
+        stmt = (
+            insert(etl_jobs_table)
+            .values(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                run_id=None,
+                execution_mode=execution_mode,
+                status="queued",
+                current_stage="queued",
+                records_processed=0,
+                records_accepted=0,
+                records_rejected=0,
+                attempt_count=0,
+                max_attempts=max_attempts,
+            )
+            .returning(etl_jobs_table)
+        )
+        try:
+            with self._engine.begin() as conn:
+                r = conn.execute(stmt).one()
+        except IntegrityError as exc:
+            raise ActiveJobExistsError(
+                "An active ETL job already exists for this project."
+            ) from exc
+        return _row_to_job(r)
+
+    def list_jobs(
+        self, workspace_id: int, project_id: int, limit: int = 50
+    ) -> list[JobRecord]:
+        stmt = (
+            select(etl_jobs_table)
+            .where(
+                etl_jobs_table.c.workspace_id == workspace_id,
+                etl_jobs_table.c.project_id == project_id,
+            )
+            .order_by(etl_jobs_table.c.created_at.desc(), etl_jobs_table.c.job_id.desc())
+            .limit(limit)
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [_row_to_job(r) for r in rows]
+
+    def get_job(
+        self, workspace_id: int, project_id: int, job_id: int
+    ) -> JobRecord | None:
+        stmt = select(etl_jobs_table).where(
+            etl_jobs_table.c.workspace_id == workspace_id,
+            etl_jobs_table.c.project_id == project_id,
+            etl_jobs_table.c.job_id == job_id,
+        )
+        with self._engine.connect() as conn:
+            r = conn.execute(stmt).fetchone()
+        return _row_to_job(r) if r is not None else None
+
+    def get_project_last_job(
+        self, workspace_id: int, project_id: int
+    ) -> JobRecord | None:
+        stmt = (
+            select(etl_jobs_table)
+            .where(
+                etl_jobs_table.c.workspace_id == workspace_id,
+                etl_jobs_table.c.project_id == project_id,
+            )
+            .order_by(etl_jobs_table.c.created_at.desc(), etl_jobs_table.c.job_id.desc())
+            .limit(1)
+        )
+        with self._engine.connect() as conn:
+            r = conn.execute(stmt).fetchone()
+        return _row_to_job(r) if r is not None else None
+
+    def get_dashboard_summary(
+        self, workspace_id: int, limit_runs: int = 10
+    ) -> DashboardSummaryData:
+        agg_stmt = select(
+            func.count().label("total_runs"),
+            func.count().filter(etl_jobs_table.c.status == "completed").label("successful_runs"),
+            func.count().filter(etl_jobs_table.c.status == "failed").label("failed_runs"),
+            func.coalesce(func.sum(etl_jobs_table.c.records_processed), 0).label("total_processed"),
+            func.coalesce(func.sum(etl_jobs_table.c.records_rejected), 0).label("total_rejected"),
+        ).where(etl_jobs_table.c.workspace_id == workspace_id)
+
+        recent_stmt = (
+            select(
+                etl_jobs_table,
+                projects_table.c.name.label("project_name"),
+                etl_pipeline_runs_table.c.run_code.label("run_code"),
+            )
+            .select_from(
+                etl_jobs_table.join(
+                    projects_table,
+                    (etl_jobs_table.c.workspace_id == projects_table.c.workspace_id)
+                    & (etl_jobs_table.c.project_id == projects_table.c.project_id),
+                ).outerjoin(
+                    etl_pipeline_runs_table,
+                    (etl_jobs_table.c.workspace_id == etl_pipeline_runs_table.c.workspace_id)
+                    & (etl_jobs_table.c.project_id == etl_pipeline_runs_table.c.project_id)
+                    & (etl_jobs_table.c.run_id == etl_pipeline_runs_table.c.run_id),
+                )
+            )
+            .where(etl_jobs_table.c.workspace_id == workspace_id)
+            .order_by(etl_jobs_table.c.created_at.desc(), etl_jobs_table.c.job_id.desc())
+            .limit(limit_runs)
+        )
+
+        with self._engine.connect() as conn:
+            agg = conn.execute(agg_stmt).one()
+            recent_rows = conn.execute(recent_stmt).all()
+
+        recent_runs: list[DashboardRunItem] = []
+        for r in recent_rows:
+            recent_runs.append(
+                DashboardRunItem(
+                    run_id=int(r.run_id) if r.run_id is not None else int(r.job_id),
+                    run_code=str(r.run_code) if r.run_code else f"job-{r.job_id}",
+                    project_id=int(r.project_id),
+                    project_name=str(r.project_name),
+                    execution_mode=str(r.execution_mode),
+                    status=r.status,
+                    current_stage=str(r.current_stage),
+                    records_processed=int(r.records_processed),
+                    records_accepted=int(r.records_accepted),
+                    records_rejected=int(r.records_rejected),
+                    started_at=r.started_at or r.created_at,
+                    finished_at=r.finished_at,
+                    error_message=r.error_message,
+                )
+            )
+
+        latest_status: JobStatus | None = recent_runs[0].status if recent_runs else None
+        return DashboardSummaryData(
+            total_runs=int(agg.total_runs),
+            successful_runs=int(agg.successful_runs),
+            failed_runs=int(agg.failed_runs),
+            total_records_processed=int(agg.total_processed),
+            total_records_rejected=int(agg.total_rejected),
+            latest_status=latest_status,
+            recent_runs=recent_runs,
+        )

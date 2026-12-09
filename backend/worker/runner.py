@@ -1,0 +1,619 @@
+"""PostgreSQL-backed asynchronous ETL worker using FOR UPDATE SKIP LOCKED."""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy import select, text
+from sqlalchemy.engine import Engine
+
+from backend.app.config import BackendSettings, get_backend_settings
+from backend.app.repositories.platform_repo import JobRecord
+from backend.app.repositories.sqlalchemy_platform_repo import (
+    datasets_table,
+    etl_jobs_table,
+    _row_to_dataset,
+    _row_to_job,
+)
+from backend.app.storage.local import LocalStorageBackend
+from config.settings import Settings, get_settings
+from src.db.connection import get_engine
+from src.load.lease_manager import LeaseAcquisitionError, LeaseFencingError
+from src.load.metadata_loader import complete_pipeline_run, start_pipeline_run
+from src.services.etl_service import (
+    ETLExecutionRequest,
+    ETLRunSummary,
+    UncertainCommitError,
+    execute_etl_batch,
+)
+from src.transform.coordinator import generate_run_id
+from src.utils.logger import get_logger, log_exception
+
+logger = get_logger(__name__)
+
+
+class JobValidationError(ValueError):
+    """Raised when a queued job's datasets or mappings are invalid."""
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    """Configuration for the PipeCraft PostgreSQL background worker."""
+
+    poll_interval_seconds: float = 2.0
+    claim_lease_seconds: int = 30
+    stale_job_seconds: int = 360
+    lease_ttl_seconds: int = 300
+    heartbeat_interval_seconds: float | None = None
+    use_test_db: bool = False
+    local_storage_dir: Path = Path("data/uploads")
+
+
+def claim_next_job(
+    engine: Engine,
+    claim_lease_seconds: int = 30,
+) -> JobRecord | None:
+    """Atomically claim the oldest queued job using FOR UPDATE SKIP LOCKED."""
+    with engine.begin() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT job_id
+                FROM platform.etl_jobs
+                WHERE status = 'queued'
+                  AND (
+                    worker_heartbeat_at IS NULL
+                    OR worker_heartbeat_at < NOW() - make_interval(secs => :claim_lease_seconds)
+                  )
+                ORDER BY created_at ASC, job_id ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1;
+                """
+            ),
+            {"claim_lease_seconds": claim_lease_seconds},
+        ).fetchone()
+        if row is None:
+            return None
+
+        claimed = conn.execute(
+            text(
+                """
+                UPDATE platform.etl_jobs
+                SET worker_heartbeat_at = NOW(),
+                    attempt_count = attempt_count + 1,
+                    error_message = NULL
+                WHERE job_id = :job_id
+                RETURNING *;
+                """
+            ),
+            {"job_id": int(row.job_id)},
+        ).one()
+        return _row_to_job(claimed)
+
+
+def _fail_queued_job_with_run(
+    engine: Engine,
+    job: JobRecord,
+    error_message: str,
+) -> None:
+    """Transition a queued job (run_id IS NULL) to failed while honoring chk_etl_jobs_queued_run."""
+    safe_msg = error_message[:1000]
+    with engine.begin() as conn:
+        run_id = start_pipeline_run(
+            conn,
+            pipeline_name="pipecraft_retail_etl",
+            run_mode=job.execution_mode,
+            run_code=generate_run_id(),
+            workspace_id=job.workspace_id,
+            project_id=job.project_id,
+        )
+        complete_pipeline_run(
+            conn,
+            run_id=run_id,
+            status="failed",
+            records_extracted=0,
+            records_loaded=0,
+            records_rejected=0,
+            error_message=safe_msg,
+            workspace_id=job.workspace_id,
+            project_id=job.project_id,
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE platform.etl_jobs
+                SET run_id = :run_id,
+                    status = 'failed',
+                    current_stage = 'failed',
+                    error_message = :error_message,
+                    worker_heartbeat_at = NOW(),
+                    finished_at = NOW()
+                WHERE job_id = :job_id
+                  AND workspace_id = :workspace_id
+                  AND project_id = :project_id;
+                """
+            ),
+            {
+                "run_id": run_id,
+                "error_message": safe_msg,
+                "job_id": job.job_id,
+                "workspace_id": job.workspace_id,
+                "project_id": job.project_id,
+            },
+        )
+
+
+def _requeue_job(engine: Engine, job: JobRecord, reason: str) -> None:
+    """Return a job to queued state for retry (clears run_id per chk_etl_jobs_queued_run)."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE platform.etl_jobs
+                SET status = 'queued',
+                    current_stage = 'queued',
+                    run_id = NULL,
+                    worker_heartbeat_at = NULL,
+                    finished_at = NULL,
+                    error_message = :reason
+                WHERE job_id = :job_id
+                  AND workspace_id = :workspace_id
+                  AND project_id = :project_id;
+                """
+            ),
+            {
+                "reason": reason[:1000],
+                "job_id": job.job_id,
+                "workspace_id": job.workspace_id,
+                "project_id": job.project_id,
+            },
+        )
+
+
+def recover_stale_jobs(
+    engine: Engine,
+    stale_job_seconds: int = 360,
+    claim_lease_seconds: int = 30,
+) -> int:
+    """Reconcile or recover jobs left behind by crashed workers."""
+    recovered = 0
+    with engine.begin() as conn:
+        candidates = conn.execute(
+            text(
+                """
+                SELECT *
+                FROM platform.etl_jobs
+                WHERE (
+                    status IN ('validating', 'extracting', 'transforming', 'loading')
+                    AND (
+                        worker_heartbeat_at IS NULL
+                        OR worker_heartbeat_at < NOW() - make_interval(secs => :stale_seconds)
+                    )
+                ) OR (
+                    status = 'queued'
+                    AND worker_heartbeat_at IS NOT NULL
+                    AND worker_heartbeat_at < NOW() - make_interval(secs => :claim_lease_seconds)
+                )
+                ORDER BY job_id ASC
+                FOR UPDATE SKIP LOCKED;
+                """
+            ),
+            {
+                "stale_seconds": stale_job_seconds,
+                "claim_lease_seconds": claim_lease_seconds,
+            },
+        ).all()
+
+        for row in candidates:
+            job = _row_to_job(row)
+            active_lock = conn.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM platform.project_execution_locks
+                    WHERE project_id = :project_id
+                      AND expires_at > NOW();
+                    """
+                ),
+                {"project_id": job.project_id},
+            ).fetchone()
+            if active_lock is not None:
+                continue
+
+            if job.status == "queued":
+                if job.attempt_count < job.max_attempts:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE platform.etl_jobs
+                            SET worker_heartbeat_at = NULL,
+                                error_message = 'Previous worker claim expired; re-queued.'
+                            WHERE job_id = :job_id;
+                            """
+                        ),
+                        {"job_id": job.job_id},
+                    )
+                else:
+                    run_id = start_pipeline_run(
+                        conn,
+                        pipeline_name="pipecraft_retail_etl",
+                        run_mode=job.execution_mode,
+                        run_code=generate_run_id(),
+                        workspace_id=job.workspace_id,
+                        project_id=job.project_id,
+                    )
+                    msg = "Max retry attempts exceeded after worker claim expiry."
+                    complete_pipeline_run(
+                        conn,
+                        run_id=run_id,
+                        status="failed",
+                        records_extracted=0,
+                        records_loaded=0,
+                        records_rejected=0,
+                        error_message=msg,
+                        workspace_id=job.workspace_id,
+                        project_id=job.project_id,
+                    )
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE platform.etl_jobs
+                            SET run_id = :run_id,
+                                status = 'failed',
+                                current_stage = 'failed',
+                                error_message = :msg,
+                                finished_at = NOW()
+                            WHERE job_id = :job_id;
+                            """
+                        ),
+                        {"run_id": run_id, "msg": msg, "job_id": job.job_id},
+                    )
+                recovered += 1
+                continue
+
+            # Active stage with run_id IS NOT NULL
+            run_row = conn.execute(
+                text(
+                    """
+                    SELECT status
+                    FROM metadata.etl_pipeline_runs
+                    WHERE workspace_id = :workspace_id
+                      AND project_id = :project_id
+                      AND run_id = :run_id;
+                    """
+                ),
+                {
+                    "workspace_id": job.workspace_id,
+                    "project_id": job.project_id,
+                    "run_id": job.run_id,
+                },
+            ).fetchone()
+
+            if run_row is not None and run_row.status == "success":
+                conn.execute(
+                    text(
+                        """
+                        UPDATE platform.etl_jobs
+                        SET status = 'completed',
+                            current_stage = 'completed',
+                            finished_at = COALESCE(finished_at, NOW()),
+                            error_message = NULL
+                        WHERE job_id = :job_id;
+                        """
+                    ),
+                    {"job_id": job.job_id},
+                )
+                recovered += 1
+                continue
+
+            if run_row is not None and run_row.status == "running":
+                complete_pipeline_run(
+                    conn,
+                    run_id=job.run_id,  # type: ignore[arg-type]
+                    status="failed",
+                    records_extracted=0,
+                    records_loaded=0,
+                    records_rejected=0,
+                    error_message="Worker heartbeat expired before transaction commit.",
+                    workspace_id=job.workspace_id,
+                    project_id=job.project_id,
+                )
+
+            if job.attempt_count < job.max_attempts:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE platform.etl_jobs
+                        SET status = 'queued',
+                            current_stage = 'queued',
+                            run_id = NULL,
+                            worker_heartbeat_at = NULL,
+                            finished_at = NULL,
+                            error_message = 'Recovered stale worker job; re-queued for retry.'
+                        WHERE job_id = :job_id;
+                        """
+                    ),
+                    {"job_id": job.job_id},
+                )
+            else:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE platform.etl_jobs
+                        SET status = 'failed',
+                            current_stage = 'failed',
+                            finished_at = COALESCE(finished_at, NOW()),
+                            error_message = 'Max retry attempts exceeded after worker crash.'
+                        WHERE job_id = :job_id;
+                        """
+                    ),
+                    {"job_id": job.job_id},
+                )
+            recovered += 1
+
+    return recovered
+
+
+def _resolve_job_inputs(
+    engine: Engine,
+    job: JobRecord,
+    storage: LocalStorageBackend,
+) -> tuple[Path | None, dict[str, str] | None, Path, dict[str, str], Path, dict[str, str]]:
+    """Resolve mapped dataset CSV paths and column mappings for a project job."""
+    stmt = (
+        select(datasets_table)
+        .where(
+            datasets_table.c.workspace_id == job.workspace_id,
+            datasets_table.c.project_id == job.project_id,
+        )
+        .order_by(datasets_table.c.created_at.desc(), datasets_table.c.dataset_id.desc())
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(stmt).all()
+
+    latest: dict[str, object] = {}
+    for r in rows:
+        ds = _row_to_dataset(r)
+        if ds.dataset_type not in latest:
+            latest[ds.dataset_type] = ds
+
+    for required_type in ("customers", "orders"):
+        if required_type not in latest:
+            raise JobValidationError(
+                f"Missing required '{required_type}' dataset for project {job.project_id}."
+            )
+        ds = latest[required_type]
+        if ds.status != "mapped":  # type: ignore[attr-defined]
+            raise JobValidationError(
+                f"Dataset '{required_type}' is not mapped (status={ds.status})."  # type: ignore[attr-defined]
+            )
+
+    customers_ds = latest["customers"]
+    orders_ds = latest["orders"]
+    products_ds = latest.get("products")
+    if products_ds is not None and products_ds.status != "mapped":  # type: ignore[attr-defined]
+        raise JobValidationError(
+            f"Uploaded 'products' dataset is not mapped (status={products_ds.status})."  # type: ignore[attr-defined]
+        )
+
+    customers_path = storage._safe_path(customers_ds.storage_key)  # type: ignore[attr-defined]
+    orders_path = storage._safe_path(orders_ds.storage_key)  # type: ignore[attr-defined]
+    if not customers_path.is_file():
+        raise JobValidationError("Customers CSV file is missing from storage.")
+    if not orders_path.is_file():
+        raise JobValidationError("Orders CSV file is missing from storage.")
+
+    products_path: Path | None = None
+    products_mapping: dict[str, str] | None = None
+    if products_ds is not None:
+        products_path = storage._safe_path(products_ds.storage_key)  # type: ignore[attr-defined]
+        if not products_path.is_file():
+            raise JobValidationError("Products CSV file is missing from storage.")
+        products_mapping = dict(products_ds.column_mapping)  # type: ignore[attr-defined]
+
+    return (
+        products_path,
+        products_mapping,
+        customers_path,
+        dict(customers_ds.column_mapping),  # type: ignore[attr-defined]
+        orders_path,
+        dict(orders_ds.column_mapping),  # type: ignore[attr-defined]
+    )
+
+
+def process_job(
+    engine: Engine,
+    job: JobRecord,
+    config: WorkerConfig,
+    etl_settings: Settings | None = None,
+) -> ETLRunSummary | None:
+    """Execute a claimed ETL job using execute_etl_batch() with retry & fencing safety."""
+    storage = LocalStorageBackend(config.local_storage_dir)
+    try:
+        (
+            products_path,
+            products_mapping,
+            customers_path,
+            customers_mapping,
+            orders_path,
+            orders_mapping,
+        ) = _resolve_job_inputs(engine, job, storage)
+    except JobValidationError as exc:
+        logger.warning(
+            "Validation failed for job_id=%d (ws=%d, proj=%d): %s",
+            job.job_id,
+            job.workspace_id,
+            job.project_id,
+            exc,
+        )
+        _fail_queued_job_with_run(engine, job, str(exc))
+        return None
+
+    mode = "full" if job.execution_mode == "full" else "incremental"
+    request = ETLExecutionRequest(
+        workspace_id=job.workspace_id,
+        project_id=job.project_id,
+        mode=mode,
+        owner_type="worker",
+        job_id=job.job_id,
+        use_test_db=config.use_test_db,
+        settings=etl_settings,
+        products_csv_path=products_path,
+        customers_csv_path=customers_path,
+        orders_csv_path=orders_path,
+        product_column_mapping=products_mapping,
+        customer_column_mapping=customers_mapping,
+        order_column_mapping=orders_mapping,
+        lease_ttl_seconds=config.lease_ttl_seconds,
+        heartbeat_interval_seconds=config.heartbeat_interval_seconds,
+    )
+
+    try:
+        summary = execute_etl_batch(request)
+        logger.info(
+            "Completed job_id=%d (ws=%d, proj=%d, run_id=%d, status=%s)",
+            job.job_id,
+            job.workspace_id,
+            job.project_id,
+            summary.run_id,
+            summary.status,
+        )
+        return summary
+    except UncertainCommitError as exc:
+        # Never blindly retry or mark failed when TX 2 commit outcome is uncertain.
+        log_exception(
+            logger,
+            f"Uncertain commit for job_id={job.job_id} run_id={exc.run_id}; manual/recovery reconciliation required",
+            exc,
+        )
+        return None
+    except (LeaseAcquisitionError, LeaseFencingError) as exc:
+        log_exception(
+            logger,
+            f"Lease contention/fencing failure for job_id={job.job_id} attempt={job.attempt_count}/{job.max_attempts}",
+            exc,
+        )
+        if job.attempt_count < job.max_attempts:
+            _requeue_job(engine, job, f"Transient lease contention: {exc}")
+        else:
+            with engine.connect() as conn:
+                current = conn.execute(
+                    select(etl_jobs_table.c.run_id).where(etl_jobs_table.c.job_id == job.job_id)
+                ).scalar_one_or_none()
+            if current is None:
+                _fail_queued_job_with_run(engine, job, f"Max attempts reached: {exc}")
+        return None
+    except Exception as exc:
+        log_exception(
+            logger,
+            f"ETL execution failed for job_id={job.job_id} attempt={job.attempt_count}/{job.max_attempts}",
+            exc,
+        )
+        if job.attempt_count < job.max_attempts:
+            _requeue_job(engine, job, f"Attempt {job.attempt_count} failed: {exc}")
+        return None
+
+
+class ETLWorker:
+    """Bounded-polling worker loop with graceful shutdown."""
+
+    def __init__(
+        self,
+        engine: Engine,
+        config: WorkerConfig,
+        etl_settings: Settings | None = None,
+    ) -> None:
+        self._engine = engine
+        self._config = config
+        self._etl_settings = etl_settings
+        self._stop_event = threading.Event()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def run_once(self) -> bool:
+        """Recover stale jobs, claim at most one queued job, and process it.
+
+        Returns True if a job was claimed and processed, False if queue was empty.
+        """
+        recover_stale_jobs(
+            self._engine,
+            stale_job_seconds=self._config.stale_job_seconds,
+            claim_lease_seconds=self._config.claim_lease_seconds,
+        )
+        job = claim_next_job(
+            self._engine,
+            claim_lease_seconds=self._config.claim_lease_seconds,
+        )
+        if job is None:
+            return False
+        process_job(
+            self._engine,
+            job,
+            self._config,
+            etl_settings=self._etl_settings,
+        )
+        return True
+
+    def run_forever(self, max_iterations: int | None = None) -> None:
+        iterations = 0
+        while not self._stop_event.is_set():
+            processed = self.run_once()
+            iterations += 1
+            if max_iterations is not None and iterations >= max_iterations:
+                break
+            if not processed:
+                self._stop_event.wait(timeout=self._config.poll_interval_seconds)
+
+
+def build_worker_config(
+    backend_settings: BackendSettings | None = None,
+    use_test_db: bool = False,
+    poll_interval_seconds: float = 2.0,
+) -> WorkerConfig:
+    bs = backend_settings or get_backend_settings()
+    return WorkerConfig(
+        poll_interval_seconds=poll_interval_seconds,
+        use_test_db=use_test_db,
+        local_storage_dir=bs.local_storage_dir,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="PipeCraft 2.0 PostgreSQL ETL Worker")
+    parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
+    parser.add_argument("--test-db", action="store_true", help="Target pipecraft_test database")
+    parser.add_argument("--poll-interval", type=float, default=2.0, help="Poll interval in seconds")
+    args = parser.parse_args(argv)
+
+    etl_settings = get_settings()
+    engine = get_engine(use_test_db=args.test_db, settings=etl_settings)
+    config = build_worker_config(
+        use_test_db=args.test_db,
+        poll_interval_seconds=args.poll_interval,
+    )
+    worker = ETLWorker(engine=engine, config=config, etl_settings=etl_settings)
+
+    def _handle_signal(_signum: int, _frame: object) -> None:
+        logger.info("Shutdown signal received; stopping ETL worker after current step.")
+        worker.stop()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    try:
+        if args.once:
+            worker.run_once()
+        else:
+            worker.run_forever()
+    finally:
+        engine.dispose()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

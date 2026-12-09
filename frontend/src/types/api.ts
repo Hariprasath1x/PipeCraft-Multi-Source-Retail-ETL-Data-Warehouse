@@ -138,3 +138,27 @@ export interface ColumnMappingResponse {
   missing_required_fields: string[]
   warnings: string[]
 }
+
+export interface Job {
+  job_id: number
+  workspace_id: number
+  project_id: number
+  run_id: number | null
+  execution_mode: ExecutionMode
+  status: JobStatus
+  current_stage: string
+  records_processed: number
+  records_accepted: number
+  records_rejected: number
+  error_message: string | null
+  attempt_count: number
+  max_attempts: number
+  worker_heartbeat_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  created_at: string
+}
+
+export interface CreateJobRequest {
+  execution_mode: ExecutionMode
+}

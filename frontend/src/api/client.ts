@@ -2,10 +2,12 @@ import type {
   AuthResponse,
   ColumnMappingResponse,
   CreateProjectRequest,
+  CreateJobRequest,
   DashboardSummary,
   Dataset,
   DatasetPreview,
   DatasetType,
+  Job,
   LoginRequest,
   Project,
   RegisterRequest,
@@ -166,5 +168,15 @@ export const datasetsApi = {
     request<ColumnMappingResponse>(`/projects/${projectId}/datasets/${datasetId}/mapping`, {
       method: 'POST',
       body: JSON.stringify({ mapping }),
+    }),
+}
+
+export const jobsApi = {
+  list: (projectId: number) => request<Job[]>(`/projects/${projectId}/jobs`),
+  get: (projectId: number, jobId: number) => request<Job>(`/projects/${projectId}/jobs/${jobId}`),
+  submit: (projectId: number, payload: CreateJobRequest) =>
+    request<Job>(`/projects/${projectId}/jobs`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 }
