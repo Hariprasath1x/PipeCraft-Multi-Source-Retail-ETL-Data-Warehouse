@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -52,6 +53,79 @@ logger = get_logger(__name__)
 RunMode = Literal["incremental", "full"]
 
 
+class UncertainCommitError(RuntimeError):
+    """Raised when TX 2 commit outcome cannot be verified against PostgreSQL.
+
+    Callers and recovery processes must NOT mark the run failed or blindly rerun
+    the batch; instead, query `metadata.etl_pipeline_runs` by `run_id` once DB
+    connectivity is restored to reconcile whether TX 2 committed (`'success'`) or
+    rolled back (`'running'`).
+    """
+
+    def __init__(
+        self,
+        run_id: int,
+        workspace_id: int,
+        project_id: int,
+        cause: BaseException,
+    ) -> None:
+        self.run_id = run_id
+        self.workspace_id = workspace_id
+        self.project_id = project_id
+        self.cause = cause
+        super().__init__(
+            f"Uncertain commit outcome for run_id={run_id} (ws={workspace_id}, proj={project_id}): {cause}"
+        )
+
+
+class _LeaseHeartbeatThread:
+    """Dedicated background thread renewing a project lease using its own DB connections."""
+
+    def __init__(
+        self,
+        engine,
+        lease: ProjectLease,
+        ttl_seconds: int,
+        interval_seconds: float,
+    ) -> None:
+        self._engine = engine
+        self._lease = lease
+        self._ttl_seconds = ttl_seconds
+        self._interval_seconds = interval_seconds
+        self._stop_event = threading.Event()
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"lease-hb-proj-{lease.project_id}",
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(timeout=self._interval_seconds):
+            try:
+                # Dedicated short-lived connection per heartbeat; never shared across threads
+                with self._engine.begin() as hb_conn:
+                    renew_project_lease(
+                        hb_conn, self._lease, ttl_seconds=self._ttl_seconds
+                    )
+            except BaseException as exc:
+                self._error = exc
+                self._stop_event.set()
+                break
+
+    def raise_if_failed(self) -> None:
+        if self._error is not None:
+            raise self._error
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5.0)
+
+
 @dataclass(frozen=True)
 class ETLExecutionRequest:
     """Input contract for executing a workspace/project-scoped ETL batch."""
@@ -70,17 +144,20 @@ class ETLExecutionRequest:
     customer_column_mapping: dict[str, str] | None = None
     order_column_mapping: dict[str, str] | None = None
     lease_ttl_seconds: int = 300
+    heartbeat_interval_seconds: float | None = None
     stage_callback: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
 class ETLRunSummary:
-    """Structured summary of a completed or failed PipeCraft ETL execution."""
+    """Structured summary of a completed or failed PipeCraft ETL execution.
+
+    `workspace_id` and `project_id` default to `(1, 1)` to preserve backward
+    compatibility with existing CLI callers and test fixtures.
+    """
 
     run_id: int
     run_code: str
-    workspace_id: int
-    project_id: int
     status: str
     mode: RunMode
     extracted_counts: dict[str, int]
@@ -90,6 +167,8 @@ class ETLRunSummary:
     warehouse_counts: dict[str, int]
     quarantine_paths: dict[str, Path | None]
     watermarks: dict[str, datetime | None]
+    workspace_id: int = 1
+    project_id: int = 1
     fencing_token: int | None = None
     error_message: str | None = None
 
@@ -114,7 +193,6 @@ def _prepare_product_input(
     if products_csv_path is not None:
         df = pd.read_csv(products_csv_path)
         df = _apply_column_mapping(df, mapping)
-        # Align canonical CSV field names with product_transformer expectations
         csv_to_api_aliases = {
             "product_id": "id",
             "unit_price": "price",
@@ -177,14 +255,21 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
 
     lease: ProjectLease | None = None
     db_run_id: int | None = None
+    heartbeat: _LeaseHeartbeatThread | None = None
     tx2_attempted = False
+
+    hb_interval = (
+        request.heartbeat_interval_seconds
+        if request.heartbeat_interval_seconds is not None
+        else max(1.0, request.lease_ttl_seconds / 3.0)
+    )
 
     def _notify_stage(stage: str) -> None:
         if request.stage_callback:
             request.stage_callback(stage)
 
     try:
-        # TX 1: Acquire fenced lease + register running metadata & link job
+        # TX 1: Acquire fenced lease + register running metadata & link job atomically
         with engine.begin() as tx1_conn:
             lease = acquire_project_lease(
                 tx1_conn,
@@ -210,6 +295,14 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                     run_id=db_run_id,
                     stage="extracting",
                 )
+
+        heartbeat = _LeaseHeartbeatThread(
+            engine=engine,
+            lease=lease,
+            ttl_seconds=request.lease_ttl_seconds,
+            interval_seconds=hb_interval,
+        )
+        heartbeat.start()
         _notify_stage("extracting")
 
         # Read watermarks (read-only) before extraction/filtering
@@ -249,12 +342,12 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             extract_orders_csv,
             cfg,
         )
-
         extracted_counts = {
             "products": prod_count,
             "customers": cust_count,
             "orders": ord_count,
         }
+        heartbeat.raise_if_failed()
 
         # Renew lease & advance stage -> transforming
         with engine.begin() as hb_conn:
@@ -283,8 +376,13 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             "orders": batch.orders.rejected_count,
         }
         quarantine_paths = batch.quarantine_paths
+        heartbeat.raise_if_failed()
 
-        # Renew lease & advance stage -> loading
+        # Stop periodic heartbeat cleanly before entering TX 2 (which locks lease FOR SHARE)
+        heartbeat.stop()
+        heartbeat.raise_if_failed()
+
+        # Advance stage -> loading
         with engine.begin() as hb_conn:
             renew_project_lease(hb_conn, lease, ttl_seconds=request.lease_ttl_seconds)
             if request.job_id is not None:
@@ -394,38 +492,57 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             fencing_token=lease.fencing_token,
         )
     except Exception as exc:
-        # Handle uncertain commit outcome: if TX 2 actually committed, do NOT mark failed
+        if heartbeat is not None:
+            heartbeat.stop()
+
+        # Reconcile uncertain commit outcomes before deciding whether to mark failed
         if tx2_attempted and db_run_id is not None:
             try:
                 with engine.begin() as check_conn:
-                    if (
-                        get_run_status(
-                            check_conn, db_run_id, request.workspace_id, request.project_id
-                        )
-                        == "success"
-                    ):
-                        logger.warning(
-                            "Uncertain commit resolved as COMMITTED for run_id=%d; returning success.",
-                            db_run_id,
-                        )
-                        return ETLRunSummary(
-                            run_id=db_run_id,
-                            run_code=run_code,
-                            workspace_id=request.workspace_id,
-                            project_id=request.project_id,
-                            status="success",
-                            mode=request.mode,
-                            extracted_counts=extracted_counts,
-                            valid_counts=valid_counts,
-                            rejected_counts=rejected_counts,
-                            staging_counts=staging_counts,
-                            warehouse_counts=warehouse_counts,
-                            quarantine_paths=quarantine_paths,
-                            watermarks=watermarks,
-                            fencing_token=lease.fencing_token if lease else None,
-                        )
-            except Exception:
-                pass
+                    observed_status = get_run_status(
+                        check_conn, db_run_id, request.workspace_id, request.project_id
+                    )
+            except Exception as reconcile_exc:
+                log_exception(
+                    logger,
+                    f"Cannot verify TX2 commit outcome for run_id={db_run_id}",
+                    reconcile_exc,
+                )
+                raise UncertainCommitError(
+                    run_id=db_run_id,
+                    workspace_id=request.workspace_id,
+                    project_id=request.project_id,
+                    cause=reconcile_exc,
+                ) from exc
+
+            if observed_status == "success":
+                logger.warning(
+                    "Uncertain commit resolved as COMMITTED for run_id=%d; returning success.",
+                    db_run_id,
+                )
+                return ETLRunSummary(
+                    run_id=db_run_id,
+                    run_code=run_code,
+                    workspace_id=request.workspace_id,
+                    project_id=request.project_id,
+                    status="success",
+                    mode=request.mode,
+                    extracted_counts=extracted_counts,
+                    valid_counts=valid_counts,
+                    rejected_counts=rejected_counts,
+                    staging_counts=staging_counts,
+                    warehouse_counts=warehouse_counts,
+                    quarantine_paths=quarantine_paths,
+                    watermarks=watermarks,
+                    fencing_token=lease.fencing_token if lease else None,
+                )
+            if observed_status is None:
+                raise UncertainCommitError(
+                    run_id=db_run_id,
+                    workspace_id=request.workspace_id,
+                    project_id=request.project_id,
+                    cause=exc,
+                ) from exc
 
         log_exception(logger, f"Pipeline run '{run_code}' failed", exc)
         if db_run_id is not None:
@@ -457,4 +574,6 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                     release_project_lease(fail_conn, lease)
         raise
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         engine.dispose()

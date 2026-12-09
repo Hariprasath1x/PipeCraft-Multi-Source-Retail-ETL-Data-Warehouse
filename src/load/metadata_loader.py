@@ -147,6 +147,10 @@ def get_run_status(
     return conn.execute(stmt).scalar_one_or_none()
 
 
+class JobNotFoundError(RuntimeError):
+    """Raised when a job update affects zero rows for the given workspace/project."""
+
+
 def link_job_to_run(
     conn: Connection,
     job_id: int,
@@ -156,7 +160,7 @@ def link_job_to_run(
     stage: str = "extracting",
 ) -> None:
     """Link a platform.etl_jobs row to its metadata.etl_pipeline_runs row."""
-    conn.execute(
+    res = conn.execute(
         text(
             """
             UPDATE platform.etl_jobs
@@ -178,6 +182,10 @@ def link_job_to_run(
             "stage": stage,
         },
     )
+    if res.rowcount == 0:
+        raise JobNotFoundError(
+            f"ETL job_id={job_id} not found in (ws={workspace_id}, proj={project_id})."
+        )
 
 
 def update_job_stage(
@@ -188,7 +196,7 @@ def update_job_stage(
     stage: str,
 ) -> None:
     """Update current_stage, status, and worker_heartbeat_at on platform.etl_jobs."""
-    conn.execute(
+    res = conn.execute(
         text(
             """
             UPDATE platform.etl_jobs
@@ -207,6 +215,10 @@ def update_job_stage(
             "stage": stage,
         },
     )
+    if res.rowcount == 0:
+        raise JobNotFoundError(
+            f"ETL job_id={job_id} not found in (ws={workspace_id}, proj={project_id})."
+        )
 
 
 def complete_job_in_tx(
@@ -221,7 +233,7 @@ def complete_job_in_tx(
     error_message: str | None = None,
 ) -> None:
     """Atomically finalize platform.etl_jobs inside TX 2 (or TX 3 on failure)."""
-    conn.execute(
+    res = conn.execute(
         text(
             """
             UPDATE platform.etl_jobs
@@ -249,6 +261,10 @@ def complete_job_in_tx(
             "error_message": error_message,
         },
     )
+    if res.rowcount == 0:
+        raise JobNotFoundError(
+            f"ETL job_id={job_id} not found in (ws={workspace_id}, proj={project_id})."
+        )
 
 
 def get_watermark(

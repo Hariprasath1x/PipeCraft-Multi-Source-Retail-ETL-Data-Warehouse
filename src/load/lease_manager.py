@@ -112,6 +112,7 @@ def renew_project_lease(
             WHERE project_id    = :project_id
               AND owner_token   = :owner_token
               AND fencing_token = :fencing_token
+              AND expires_at    > NOW()
             RETURNING fencing_token;
             """
         ),

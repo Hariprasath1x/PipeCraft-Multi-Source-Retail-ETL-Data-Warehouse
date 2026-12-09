@@ -28,10 +28,24 @@ from src.load.lease_manager import (
     release_project_lease,
     renew_project_lease,
 )
-from src.load.metadata_loader import etl_watermarks_table, get_watermark, upsert_watermark
+from src.load.metadata_loader import (
+    JobNotFoundError,
+    complete_job_in_tx,
+    etl_watermarks_table,
+    get_watermark,
+    link_job_to_run,
+    update_job_stage,
+    upsert_watermark,
+)
 from src.load.staging_loader import load_staging_tables
 from src.load.warehouse_loader import _resolve_surrogate_keys, upsert_dim_products, upsert_fact_sales
-from src.services.etl_service import ETLExecutionRequest, execute_etl_batch
+from src.pipeline import PipelineRunSummary
+from src.services.etl_service import (
+    ETLExecutionRequest,
+    UncertainCommitError,
+    _LeaseHeartbeatThread,
+    execute_etl_batch,
+)
 
 
 class _RecordingConn:
@@ -174,7 +188,11 @@ def test_lease_manager_fencing_acquire_renew_assert_and_release() -> None:
     with pytest.raises(LeaseAcquisitionError):
         acquire_project_lease(_RecordingConn(rows=[]), workspace_id=2, project_id=5, owner_type="cli")  # type: ignore[arg-type]
 
-    # Renew raises LeaseFencingError when lease was reassigned
+    # Renew succeeds when active & matching; fails when expired or reassigned
+    conn_renew_ok = _RecordingConn(rows=[(2,)])
+    renew_project_lease(conn_renew_ok, lease)  # type: ignore[arg-type]
+    assert "expires_at    > NOW()" in conn_renew_ok.executed_sql[-1]
+
     with pytest.raises(LeaseFencingError):
         renew_project_lease(_RecordingConn(rows=[]), lease)  # type: ignore[arg-type]
 
@@ -280,3 +298,165 @@ def test_execute_etl_batch_resolves_uncertain_commit_without_marking_failed(
     assert summary.status == "success"
     assert summary.run_id == 77
     assert summary.fencing_token == 1
+
+
+def test_uncertain_commit_rolled_back_marks_failed_and_unverified_raises_uncertain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = replace(
+        get_settings(),
+        raw_data_dir=tmp_path / "raw",
+        rejected_data_dir=tmp_path / "rejected",
+    )
+    cust_csv = tmp_path / "customers.csv"
+    cust_csv.write_text(
+        "customer_id,full_name,email,city,country,segment,signup_date\n"
+        "CUST-1,Aarav,aarav@example.com,Pune,India,Retail,2024-05-01\n",
+        encoding="utf-8",
+    )
+    ord_csv = tmp_path / "orders.csv"
+    ord_csv.write_text(
+        "order_id,order_item_id,customer_id,product_id,order_date,quantity,unit_price,discount_amount,order_status,updated_at\n"
+        "ORD-1,1,CUST-1,1,2026-01-15,1,10.0,0.0,completed,2026-01-15T10:00:00+00:00\n",
+        encoding="utf-8",
+    )
+
+    class _FakeEngine:
+        def __init__(self, fail_on_reconcile: bool = False) -> None:
+            self.tx_count = 0
+            self.fail_on_reconcile = fail_on_reconcile
+
+        @contextmanager
+        def begin(self):
+            self.tx_count += 1
+            if self.fail_on_reconcile and self.tx_count == 6:
+                raise OperationalError("SELECT", {}, Exception("DB unreachable during reconciliation"))
+            yield object()
+            if self.tx_count == 5:
+                raise OperationalError("COMMIT", {}, Exception("lost connection on commit"))
+
+        def dispose(self) -> None:
+            return None
+
+    recorded_completions: list[str] = []
+    monkeypatch.setattr(
+        "src.services.etl_service.acquire_project_lease",
+        lambda *_a, **_kw: ProjectLease(2, 9, "worker", "tok", 1),
+    )
+    monkeypatch.setattr("src.services.etl_service.start_pipeline_run", lambda *_a, **_kw: 88)
+    monkeypatch.setattr("src.services.etl_service.get_watermark", lambda *_a, **_kw: None)
+    monkeypatch.setattr("src.services.etl_service.renew_project_lease", lambda *_a, **_kw: None)
+    monkeypatch.setattr("src.services.etl_service.assert_lease_held_in_tx", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "src.services.etl_service.load_staging_tables",
+        lambda *_a, **_kw: {"products": 1, "customers": 1, "orders": 1},
+    )
+    monkeypatch.setattr(
+        "src.services.etl_service.load_warehouse",
+        lambda *_a, **_kw: type("W", (), {"products_upserted": 1, "customers_upserted": 1, "facts_upserted": 1})(),
+    )
+    monkeypatch.setattr("src.services.etl_service.upsert_watermark", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "src.services.etl_service.complete_pipeline_run",
+        lambda *_a, **kw: recorded_completions.append(kw["status"]),
+    )
+    monkeypatch.setattr("src.services.etl_service.release_project_lease", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "src.services.etl_service.extract_products",
+        lambda settings=None: APIExtractionResult(
+            records=[{"id": 1, "title": "P", "category": "c", "brand": "B", "price": 10.0, "stock": 5}],
+            snapshot_path=tmp_path / "raw" / "p.json",
+            total_reported=1,
+        ),
+    )
+
+    # Case 2: TX2 rolled back (status='running') -> safe to mark failed
+    monkeypatch.setattr("src.services.etl_service.get_engine", lambda **_kw: _FakeEngine(False))
+    monkeypatch.setattr("src.services.etl_service.get_run_status", lambda *_a, **_kw: "running")
+    with pytest.raises(OperationalError):
+        execute_etl_batch(
+            ETLExecutionRequest(
+                workspace_id=2,
+                project_id=9,
+                customers_csv_path=cust_csv,
+                orders_csv_path=ord_csv,
+            )
+        )
+    assert recorded_completions[-1] == "failed"
+
+    # Case 3: Reconciliation DB unreachable -> must raise UncertainCommitError and NOT mark failed
+    recorded_completions.clear()
+    monkeypatch.setattr("src.services.etl_service.get_engine", lambda **_kw: _FakeEngine(True))
+    with pytest.raises(UncertainCommitError) as exc_info:
+        execute_etl_batch(
+            ETLExecutionRequest(
+                workspace_id=2,
+                project_id=9,
+                customers_csv_path=cust_csv,
+                orders_csv_path=ord_csv,
+            )
+        )
+    assert exc_info.value.run_id == 88
+    assert "failed" not in recorded_completions
+
+
+def test_lease_heartbeat_thread_renews_and_propagates_fencing_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    calls = 0
+
+    class _HbEngine:
+        @contextmanager
+        def begin(self):
+            yield object()
+
+    def _fake_renew(_conn, _lease, ttl_seconds=300):
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise LeaseFencingError("stale lease")
+
+    monkeypatch.setattr("src.services.etl_service.renew_project_lease", _fake_renew)
+    lease = ProjectLease(1, 1, "cli", "tok", 1)
+    hb = _LeaseHeartbeatThread(_HbEngine(), lease, ttl_seconds=60, interval_seconds=0.02)
+    hb.start()
+    time.sleep(0.1)
+    hb.stop()
+    assert calls >= 2
+    with pytest.raises(LeaseFencingError):
+        hb.raise_if_failed()
+
+
+def test_job_updates_raise_when_zero_rows_affected() -> None:
+    class _ZeroRowConn:
+        def execute(self, _stmt, _params=None):
+            return type("R", (), {"rowcount": 0})()
+
+    conn = _ZeroRowConn()
+    with pytest.raises(JobNotFoundError):
+        link_job_to_run(conn, 99, 1, 1, 10)  # type: ignore[arg-type]
+    with pytest.raises(JobNotFoundError):
+        update_job_stage(conn, 99, 1, 1, "loading")  # type: ignore[arg-type]
+    with pytest.raises(JobNotFoundError):
+        complete_job_in_tx(conn, 99, 1, 1, "completed", 1, 1, 0)  # type: ignore[arg-type]
+
+
+def test_pipeline_run_summary_preserves_cli_backward_compatibility() -> None:
+    summary = PipelineRunSummary(
+        run_id=1,
+        run_code="run_cli",
+        status="success",
+        mode="incremental",
+        extracted_counts={"products": 1},
+        valid_counts={"products": 1},
+        rejected_counts={"products": 0},
+        staging_counts={"products": 1},
+        warehouse_counts={"products": 1},
+        quarantine_paths={"products": None},
+        watermarks={"products": None},
+    )
+    assert summary.workspace_id == 1
+    assert summary.project_id == 1

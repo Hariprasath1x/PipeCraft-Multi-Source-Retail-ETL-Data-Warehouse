@@ -22,6 +22,7 @@ from src.load.lease_manager import (
     acquire_project_lease,
     assert_lease_held_in_tx,
     release_project_lease,
+    renew_project_lease,
 )
 from src.load.metadata_loader import get_watermark, upsert_watermark
 from src.load.staging_loader import load_staging_tables
@@ -142,6 +143,9 @@ def test_lease_conflict_expiry_fencing_and_independent_projects(test_db_engine) 
         _seed_workspace_and_project(conn, 2, 11, "Project B")
 
         lease_a = acquire_project_lease(conn, 2, 10, "worker", ttl_seconds=60)
+        # Active lease renewal succeeds
+        renew_project_lease(conn, lease_a, ttl_seconds=60)
+
         # Different project succeeds independently
         lease_b = acquire_project_lease(conn, 2, 11, "worker", ttl_seconds=60)
         assert lease_a.fencing_token == 1 and lease_b.fencing_token == 1
@@ -150,14 +154,20 @@ def test_lease_conflict_expiry_fencing_and_independent_projects(test_db_engine) 
         with pytest.raises(LeaseAcquisitionError):
             acquire_project_lease(conn, 2, 10, "cli", ttl_seconds=60)
 
-        # Simulate expiry -> new runner takes over with incremented fencing_token
+        # Simulate expiry -> expired lease renewal must fail
         conn.execute(
             text("UPDATE platform.project_execution_locks SET expires_at = NOW() - INTERVAL '1 minute' WHERE project_id = 10;")
         )
+        with pytest.raises(LeaseFencingError):
+            renew_project_lease(conn, lease_a, ttl_seconds=60)
+
+        # New runner takes over with incremented fencing_token
         lease_a2 = acquire_project_lease(conn, 2, 10, "cli", ttl_seconds=60)
         assert lease_a2.fencing_token == 2
 
-        # Old stale lease_a fails FOR SHARE fencing check
+        # Old stale lease_a fails renewal and FOR SHARE fencing check
+        with pytest.raises(LeaseFencingError):
+            renew_project_lease(conn, lease_a, ttl_seconds=60)
         with pytest.raises(LeaseFencingError):
             assert_lease_held_in_tx(conn, lease_a)
 
