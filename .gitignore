@@ -13,10 +13,11 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Runtime data & logs (keep sample data tracked)
+# Runtime data, backups & logs (keep sample data tracked)
 data/raw/
 data/rejected/
 data/uploads/
+backups/
 logs/
 *.log
 

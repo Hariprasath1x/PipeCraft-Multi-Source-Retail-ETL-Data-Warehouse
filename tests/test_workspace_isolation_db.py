@@ -54,13 +54,19 @@ def _seed_workspace_and_project(conn, workspace_id: int, project_id: int, name: 
             INSERT INTO platform.workspaces (workspace_id, name, is_cli_default)
             VALUES (:ws, :wname, FALSE)
             ON CONFLICT (workspace_id) DO NOTHING;
-
+            """
+        ),
+        {"ws": workspace_id, "wname": f"WS {workspace_id}"},
+    )
+    conn.execute(
+        text(
+            """
             INSERT INTO platform.projects (project_id, workspace_id, name)
             VALUES (:proj, :ws, :pname)
             ON CONFLICT (project_id) DO NOTHING;
             """
         ),
-        {"ws": workspace_id, "wname": f"WS {workspace_id}", "proj": project_id, "pname": name},
+        {"proj": project_id, "ws": workspace_id, "pname": name},
     )
 
 
