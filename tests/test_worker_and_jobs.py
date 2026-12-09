@@ -23,12 +23,21 @@ from backend.app.storage.local import LocalStorageBackend
 from backend.worker.runner import (
     ETLWorker,
     WorkerConfig,
+    _requeue_job,
     claim_next_job,
     process_job,
     recover_stale_jobs,
 )
 from config.settings import get_settings
-from src.load.metadata_loader import complete_pipeline_run, start_pipeline_run
+from src.load.lease_manager import acquire_project_lease, release_project_lease
+from src.load.metadata_loader import (
+    JobOwnershipError,
+    complete_job_in_tx,
+    complete_pipeline_run,
+    link_job_to_run,
+    start_pipeline_run,
+    update_job_stage,
+)
 from src.services.etl_service import UncertainCommitError
 
 
@@ -548,6 +557,278 @@ def test_worker_uncertain_commit_not_retried_and_invalid_datasets_fail(
         assert unc_after is not None
         # Must NOT be marked failed or reset to queued for blind retry
         assert unc_after.status != "failed"
-        assert unc_after.attempt_count == 1
+        assert unc_after.attempt_count == 0
+        assert unc_after.claim_token == claimed_unc.claim_token
+    finally:
+        _cleanup_workspace_data(test_db_engine, created_ws_ids)
+
+
+def _seed_mapped_project_datasets(
+    repo: SqlAlchemyPlatformRepository,
+    storage: LocalStorageBackend,
+    workspace_id: int,
+    project_id: int,
+) -> None:
+    cust_key = f"workspaces/{workspace_id}/projects/{project_id}/cust.csv"
+    ord_key = f"workspaces/{workspace_id}/projects/{project_id}/ord.csv"
+    prod_key = f"workspaces/{workspace_id}/projects/{project_id}/prod.csv"
+    storage.put_bytes(
+        prod_key,
+        b"product_id,title,unit_price,stock,source_updated_at\n101,Coffee,12.5,10,2026-01-01T00:00:00Z\n",
+    )
+    storage.put_bytes(
+        cust_key,
+        b"customer_id,full_name,email,city,country,segment,signup_date,updated_at\n1,Alice,alice@example.com,Seattle,USA,Consumer,2026-01-01,2026-01-01T00:00:00Z\n",
+    )
+    storage.put_bytes(
+        ord_key,
+        b"order_id,order_item_id,customer_id,product_id,order_date,quantity,unit_price,discount_amount,order_status,updated_at\n5001,1,1,101,2026-01-05,2,12.5,0.0,completed,2026-01-05T10:00:00Z\n",
+    )
+    for ds_type, key in (("products", prod_key), ("customers", cust_key), ("orders", ord_key)):
+        repo.create_dataset(
+            DatasetRecord(
+                dataset_id=0,
+                workspace_id=workspace_id,
+                project_id=project_id,
+                dataset_type=ds_type,
+                original_filename=f"{ds_type}.csv",
+                storage_key=key,
+                file_size_bytes=128,
+                row_count=1,
+                status="mapped",
+                detected_columns=[ColumnProfile(name="id", detected_type="integer", empty_count=0)],
+                duplicate_columns=[],
+                sample_records=[],
+                suggested_mapping={},
+                column_mapping={},
+            )
+        )
+
+
+def test_stale_claim_cannot_overwrite_reclaimed_worker_and_worker_b_succeeds(
+    test_db_engine, tmp_path: Path
+) -> None:
+    repo = SqlAlchemyPlatformRepository(test_db_engine)
+    storage_dir = tmp_path / "uploads"
+    storage = LocalStorageBackend(storage_dir)
+    created_ws_ids: list[int] = []
+    try:
+        user = repo.create_user_and_workspace(
+            email="worker-test-ownership@example.com",
+            password_hash=hash_password("Password123!"),
+            full_name="Ownership Tester",
+            workspace_name="Ownership WS",
+        )
+        created_ws_ids.append(user.workspace_id)
+        proj = repo.create_project(user.workspace_id, "Ownership Proj", None)
+        _seed_mapped_project_datasets(repo, storage, user.workspace_id, proj.project_id)
+
+        job = repo.create_job(user.workspace_id, proj.project_id, "full")
+
+        # Worker A claims job and pauses before TX 1
+        claim_a = claim_next_job(test_db_engine, claim_lease_seconds=30)
+        assert claim_a is not None
+        assert claim_a.claim_token is not None
+        assert claim_a.claim_generation == 1
+        assert claim_a.attempt_count == 0
+
+        # Simulate Worker A claim expiring
+        with test_db_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE platform.etl_jobs "
+                    "SET worker_heartbeat_at = NOW() - INTERVAL '120 seconds' "
+                    "WHERE job_id = :job_id"
+                ),
+                {"job_id": job.job_id},
+            )
+
+        # Worker B reclaims the job with a new token and generation=2
+        claim_b = claim_next_job(test_db_engine, claim_lease_seconds=30)
+        assert claim_b is not None
+        assert claim_b.job_id == job.job_id
+        assert claim_b.claim_token != claim_a.claim_token
+        assert claim_b.claim_generation == 2
+
+        # Worker A resumes and tries to mutate the job -> all must be rejected
+        with test_db_engine.begin() as conn:
+            dummy_run = start_pipeline_run(
+                conn, "pipecraft_retail_etl", "full", "stale-a", user.workspace_id, proj.project_id
+            )
+            with pytest.raises(JobOwnershipError):
+                link_job_to_run(
+                    conn,
+                    job_id=job.job_id,
+                    workspace_id=user.workspace_id,
+                    project_id=proj.project_id,
+                    run_id=dummy_run,
+                    claim_token=claim_a.claim_token,
+                    claim_generation=claim_a.claim_generation,
+                    increment_attempt=True,
+                )
+            with pytest.raises(JobOwnershipError):
+                update_job_stage(
+                    conn,
+                    job_id=job.job_id,
+                    workspace_id=user.workspace_id,
+                    project_id=proj.project_id,
+                    stage="transforming",
+                    claim_token=claim_a.claim_token,
+                    claim_generation=claim_a.claim_generation,
+                )
+            with pytest.raises(JobOwnershipError):
+                complete_job_in_tx(
+                    conn,
+                    job_id=job.job_id,
+                    workspace_id=user.workspace_id,
+                    project_id=proj.project_id,
+                    status="failed",
+                    records_processed=0,
+                    records_accepted=0,
+                    records_rejected=0,
+                    claim_token=claim_a.claim_token,
+                    claim_generation=claim_a.claim_generation,
+                )
+
+        assert _requeue_job(test_db_engine, claim_a, "stale requeue") is False
+
+        etl_cfg = replace(
+            get_settings(),
+            raw_data_dir=tmp_path / "raw",
+            rejected_data_dir=tmp_path / "rejected",
+        )
+        cfg = WorkerConfig(use_test_db=True, local_storage_dir=storage_dir)
+
+        # Full process_job on stale claim_a aborts cleanly without touching claim_b
+        assert process_job(test_db_engine, claim_a, cfg, etl_settings=etl_cfg) is None
+        mid_job = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
+        assert mid_job is not None
+        assert mid_job.claim_token == claim_b.claim_token
+        assert mid_job.claim_generation == 2
+
+        # Worker B completes the job cleanly
+        summary = process_job(test_db_engine, claim_b, cfg, etl_settings=etl_cfg)
+        assert summary is not None and summary.status == "success"
+        done_job = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
+        assert done_job is not None
+        assert done_job.status == "completed"
+        assert done_job.attempt_count == 1
+        assert done_job.claim_token is None
+    finally:
+        _cleanup_workspace_data(test_db_engine, created_ws_ids)
+
+
+def test_active_project_lease_contention_does_not_exhaust_etl_retries(
+    test_db_engine, tmp_path: Path
+) -> None:
+    repo = SqlAlchemyPlatformRepository(test_db_engine)
+    storage_dir = tmp_path / "uploads"
+    storage = LocalStorageBackend(storage_dir)
+    created_ws_ids: list[int] = []
+    try:
+        user = repo.create_user_and_workspace(
+            email="worker-test-lease-retry@example.com",
+            password_hash=hash_password("Password123!"),
+            full_name="Lease Retry Tester",
+            workspace_name="Lease Retry WS",
+        )
+        created_ws_ids.append(user.workspace_id)
+        proj = repo.create_project(user.workspace_id, "Lease Contention Proj", None)
+        _seed_mapped_project_datasets(repo, storage, user.workspace_id, proj.project_id)
+
+        job = repo.create_job(user.workspace_id, proj.project_id, "full", max_attempts=2)
+
+        # 1. Worker claims job first, then CLI acquires project lease before worker TX 1
+        claimed = claim_next_job(test_db_engine, claim_lease_seconds=30)
+        assert claimed is not None and claimed.attempt_count == 0
+
+        with test_db_engine.begin() as conn:
+            cli_lease = acquire_project_lease(
+                conn, user.workspace_id, proj.project_id, owner_type="cli", ttl_seconds=60
+            )
+
+        etl_cfg = replace(
+            get_settings(),
+            raw_data_dir=tmp_path / "raw",
+            rejected_data_dir=tmp_path / "rejected",
+        )
+        cfg = WorkerConfig(use_test_db=True, local_storage_dir=storage_dir)
+
+        # Worker hits LeaseAcquisitionError -> re-queued without consuming ETL attempts
+        assert process_job(test_db_engine, claimed, cfg, etl_settings=etl_cfg) is None
+        after_contention = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
+        assert after_contention is not None
+        assert after_contention.status == "queued"
+        assert after_contention.attempt_count == 0
+
+        # 2. While CLI lease is active, claim_next_job skips the job (no tight-loop claiming)
+        assert claim_next_job(test_db_engine, claim_lease_seconds=30) is None
+
+        # 3. Release CLI lease -> worker claims and succeeds on attempt 1
+        with test_db_engine.begin() as conn:
+            release_project_lease(conn, cli_lease)
+
+        reclaimed = claim_next_job(test_db_engine, claim_lease_seconds=30)
+        assert reclaimed is not None and reclaimed.job_id == job.job_id
+        summary = process_job(test_db_engine, reclaimed, cfg, etl_settings=etl_cfg)
+        assert summary is not None and summary.status == "success"
+
+        done_job = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
+        assert done_job is not None
+        assert done_job.status == "completed"
+        assert done_job.attempt_count == 1
+    finally:
+        _cleanup_workspace_data(test_db_engine, created_ws_ids)
+
+
+def test_genuine_execution_failures_respect_max_attempts(
+    test_db_engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = SqlAlchemyPlatformRepository(test_db_engine)
+    storage_dir = tmp_path / "uploads"
+    storage = LocalStorageBackend(storage_dir)
+    created_ws_ids: list[int] = []
+    try:
+        user = repo.create_user_and_workspace(
+            email="worker-test-max-attempts@example.com",
+            password_hash=hash_password("Password123!"),
+            full_name="Max Attempts Tester",
+            workspace_name="Max Attempts WS",
+        )
+        created_ws_ids.append(user.workspace_id)
+        proj = repo.create_project(user.workspace_id, "Genuine Failure Proj", None)
+        _seed_mapped_project_datasets(repo, storage, user.workspace_id, proj.project_id)
+
+        job = repo.create_job(user.workspace_id, proj.project_id, "full", max_attempts=2)
+
+        def _boom(*_args, **_kwargs):
+            raise RuntimeError("simulated transformation failure")
+
+        monkeypatch.setattr("src.services.etl_service.run_transformations", _boom)
+        etl_cfg = replace(
+            get_settings(),
+            raw_data_dir=tmp_path / "raw",
+            rejected_data_dir=tmp_path / "rejected",
+        )
+        cfg = WorkerConfig(use_test_db=True, local_storage_dir=storage_dir)
+
+        # Attempt 1 fails -> re-queued with attempt_count=1
+        c1 = claim_next_job(test_db_engine, claim_lease_seconds=30)
+        assert c1 is not None
+        assert process_job(test_db_engine, c1, cfg, etl_settings=etl_cfg) is None
+        j_after_1 = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
+        assert j_after_1 is not None
+        assert j_after_1.status == "queued"
+        assert j_after_1.attempt_count == 1
+
+        # Attempt 2 fails -> exhausted max_attempts=2 -> permanently failed
+        c2 = claim_next_job(test_db_engine, claim_lease_seconds=30)
+        assert c2 is not None
+        assert process_job(test_db_engine, c2, cfg, etl_settings=etl_cfg) is None
+        j_after_2 = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
+        assert j_after_2 is not None
+        assert j_after_2.status == "failed"
+        assert j_after_2.attempt_count == 2
+        assert claim_next_job(test_db_engine, claim_lease_seconds=30) is None
     finally:
         _cleanup_workspace_data(test_db_engine, created_ws_ids)

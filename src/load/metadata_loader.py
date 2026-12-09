@@ -151,6 +151,10 @@ class JobNotFoundError(RuntimeError):
     """Raised when a job update affects zero rows for the given workspace/project."""
 
 
+class JobOwnershipError(JobNotFoundError):
+    """Raised when a worker no longer owns the active claim token/generation for a job."""
+
+
 def link_job_to_run(
     conn: Connection,
     job_id: int,
@@ -158,31 +162,51 @@ def link_job_to_run(
     project_id: int,
     run_id: int,
     stage: str = "extracting",
+    claim_token: str | None = None,
+    claim_generation: int | None = None,
+    increment_attempt: bool = False,
 ) -> None:
     """Link a platform.etl_jobs row to its metadata.etl_pipeline_runs row."""
+    attempt_sql = "attempt_count = attempt_count + 1," if increment_attempt else ""
+    claim_where = (
+        "AND status = 'queued' AND claim_token = :claim_token AND claim_generation = :claim_generation"
+        if claim_token is not None and claim_generation is not None
+        else ""
+    )
+    params: dict[str, object] = {
+        "job_id": job_id,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "run_id": run_id,
+        "stage": stage,
+    }
+    if claim_token is not None and claim_generation is not None:
+        params["claim_token"] = claim_token
+        params["claim_generation"] = claim_generation
+
     res = conn.execute(
         text(
-            """
+            f"""
             UPDATE platform.etl_jobs
             SET run_id = :run_id,
                 status = :stage,
                 current_stage = :stage,
+                {attempt_sql}
                 started_at = COALESCE(started_at, NOW()),
                 worker_heartbeat_at = NOW()
             WHERE job_id = :job_id
               AND workspace_id = :workspace_id
-              AND project_id = :project_id;
+              AND project_id = :project_id
+              {claim_where};
             """
         ),
-        {
-            "job_id": job_id,
-            "workspace_id": workspace_id,
-            "project_id": project_id,
-            "run_id": run_id,
-            "stage": stage,
-        },
+        params,
     )
     if res.rowcount == 0:
+        if claim_token is not None:
+            raise JobOwnershipError(
+                f"Claim ownership lost for job_id={job_id} (ws={workspace_id}, proj={project_id})."
+            )
         raise JobNotFoundError(
             f"ETL job_id={job_id} not found in (ws={workspace_id}, proj={project_id})."
         )
@@ -194,28 +218,45 @@ def update_job_stage(
     workspace_id: int,
     project_id: int,
     stage: str,
+    claim_token: str | None = None,
+    claim_generation: int | None = None,
 ) -> None:
     """Update current_stage, status, and worker_heartbeat_at on platform.etl_jobs."""
+    claim_where = (
+        "AND claim_token = :claim_token AND claim_generation = :claim_generation"
+        if claim_token is not None and claim_generation is not None
+        else ""
+    )
+    params: dict[str, object] = {
+        "job_id": job_id,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "stage": stage,
+    }
+    if claim_token is not None and claim_generation is not None:
+        params["claim_token"] = claim_token
+        params["claim_generation"] = claim_generation
+
     res = conn.execute(
         text(
-            """
+            f"""
             UPDATE platform.etl_jobs
             SET status = :stage,
                 current_stage = :stage,
                 worker_heartbeat_at = NOW()
             WHERE job_id = :job_id
               AND workspace_id = :workspace_id
-              AND project_id = :project_id;
+              AND project_id = :project_id
+              {claim_where};
             """
         ),
-        {
-            "job_id": job_id,
-            "workspace_id": workspace_id,
-            "project_id": project_id,
-            "stage": stage,
-        },
+        params,
     )
     if res.rowcount == 0:
+        if claim_token is not None:
+            raise JobOwnershipError(
+                f"Claim ownership lost for job_id={job_id} (ws={workspace_id}, proj={project_id})."
+            )
         raise JobNotFoundError(
             f"ETL job_id={job_id} not found in (ws={workspace_id}, proj={project_id})."
         )
@@ -231,11 +272,33 @@ def complete_job_in_tx(
     records_accepted: int,
     records_rejected: int,
     error_message: str | None = None,
+    claim_token: str | None = None,
+    claim_generation: int | None = None,
 ) -> None:
     """Atomically finalize platform.etl_jobs inside TX 2 (or TX 3 on failure)."""
+    claim_where = (
+        "AND claim_token = :claim_token AND claim_generation = :claim_generation"
+        if claim_token is not None and claim_generation is not None
+        else ""
+    )
+    params: dict[str, object] = {
+        "job_id": job_id,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "status": status,
+        "records_processed": records_processed,
+        "records_accepted": records_accepted,
+        "records_rejected": records_rejected,
+        "error_message": error_message,
+    }
+    if claim_token is not None and claim_generation is not None:
+        params["claim_token"] = claim_token
+        params["claim_generation"] = claim_generation
+
+    claim_token_sql = "claim_token = NULL," if status == "completed" else ""
     res = conn.execute(
         text(
-            """
+            f"""
             UPDATE platform.etl_jobs
             SET status = :status,
                 current_stage = :status,
@@ -243,25 +306,22 @@ def complete_job_in_tx(
                 records_accepted = :records_accepted,
                 records_rejected = :records_rejected,
                 error_message = :error_message,
+                {claim_token_sql}
                 worker_heartbeat_at = NOW(),
                 finished_at = NOW()
             WHERE job_id = :job_id
               AND workspace_id = :workspace_id
-              AND project_id = :project_id;
+              AND project_id = :project_id
+              {claim_where};
             """
         ),
-        {
-            "job_id": job_id,
-            "workspace_id": workspace_id,
-            "project_id": project_id,
-            "status": status,
-            "records_processed": records_processed,
-            "records_accepted": records_accepted,
-            "records_rejected": records_rejected,
-            "error_message": error_message,
-        },
+        params,
     )
     if res.rowcount == 0:
+        if claim_token is not None:
+            raise JobOwnershipError(
+                f"Claim ownership lost for job_id={job_id} (ws={workspace_id}, proj={project_id})."
+            )
         raise JobNotFoundError(
             f"ETL job_id={job_id} not found in (ws={workspace_id}, proj={project_id})."
         )

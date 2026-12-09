@@ -160,6 +160,8 @@ class ETLExecutionRequest:
     lease_ttl_seconds: int = 300
     heartbeat_interval_seconds: float | None = None
     stage_callback: Callable[[str], None] | None = None
+    claim_token: str | None = None
+    claim_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +296,7 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
     lease: ProjectLease | None = None
     db_run_id: int | None = None
     heartbeat: _LeaseHeartbeatThread | None = None
+    tx1_committed = False
     tx2_attempted = False
 
     def _notify_stage(stage: str) -> None:
@@ -326,7 +329,11 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                     project_id=request.project_id,
                     run_id=db_run_id,
                     stage="extracting",
+                    claim_token=request.claim_token,
+                    claim_generation=request.claim_generation,
+                    increment_attempt=request.claim_token is not None,
                 )
+        tx1_committed = True
 
         heartbeat = _LeaseHeartbeatThread(
             engine=engine,
@@ -386,7 +393,13 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             renew_project_lease(hb_conn, lease, ttl_seconds=request.lease_ttl_seconds)
             if request.job_id is not None:
                 update_job_stage(
-                    hb_conn, request.job_id, request.workspace_id, request.project_id, "transforming"
+                    hb_conn,
+                    request.job_id,
+                    request.workspace_id,
+                    request.project_id,
+                    "transforming",
+                    claim_token=request.claim_token,
+                    claim_generation=request.claim_generation,
                 )
         _notify_stage("transforming")
 
@@ -419,7 +432,13 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             renew_project_lease(hb_conn, lease, ttl_seconds=request.lease_ttl_seconds)
             if request.job_id is not None:
                 update_job_stage(
-                    hb_conn, request.job_id, request.workspace_id, request.project_id, "loading"
+                    hb_conn,
+                    request.job_id,
+                    request.workspace_id,
+                    request.project_id,
+                    "loading",
+                    claim_token=request.claim_token,
+                    claim_generation=request.claim_generation,
                 )
         _notify_stage("loading")
 
@@ -503,6 +522,8 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                     records_processed=total_extracted,
                     records_accepted=sum(valid_counts.values()),
                     records_rejected=total_rejected,
+                    claim_token=request.claim_token,
+                    claim_generation=request.claim_generation,
                 )
             release_project_lease(load_conn, lease)
 
@@ -577,7 +598,7 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                 ) from exc
 
         log_exception(logger, f"Pipeline run '{run_code}' failed", exc)
-        if db_run_id is not None:
+        if tx1_committed and db_run_id is not None:
             with engine.begin() as fail_conn:
                 complete_pipeline_run(
                     fail_conn,
@@ -601,6 +622,8 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                         records_accepted=0,
                         records_rejected=sum(rejected_counts.values()),
                         error_message=str(exc),
+                        claim_token=request.claim_token,
+                        claim_generation=request.claim_generation,
                     )
                 if lease is not None:
                     release_project_lease(fail_conn, lease)

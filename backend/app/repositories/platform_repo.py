@@ -50,6 +50,8 @@ class JobRecord:
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
+    claim_token: str | None = None
+    claim_generation: int = 0
 
 
 @dataclass

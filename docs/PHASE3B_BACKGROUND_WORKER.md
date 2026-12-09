@@ -23,9 +23,11 @@ Schema constraints enforced in PostgreSQL:
 `backend/worker/runner.py` runs as an independent Python process (`python -m backend.worker.runner`), decoupled from the FastAPI HTTP request lifecycle:
 
 - **Atomic Claim (`claim_next_job`)**:
-  - Uses a short-lived transaction with `SELECT job_id FROM platform.etl_jobs WHERE status = 'queued' AND (worker_heartbeat_at IS NULL OR worker_heartbeat_at < NOW() - make_interval(secs => :claim_lease_seconds)) ORDER BY created_at ASC, job_id ASC FOR UPDATE SKIP LOCKED LIMIT 1`.
-  - Updates `worker_heartbeat_at = NOW()` and increments `attempt_count = attempt_count + 1` before committing immediately.
-  - No database transaction is held open across extraction, transformation, or loading.
+  - Uses a short-lived transaction with `SELECT j.job_id FROM platform.etl_jobs j WHERE j.status = 'queued' AND (j.worker_heartbeat_at IS NULL OR j.worker_heartbeat_at < NOW() - make_interval(secs => :claim_lease_seconds)) AND NOT EXISTS (SELECT 1 FROM platform.project_execution_locks pel WHERE pel.project_id = j.project_id AND pel.expires_at > NOW()) ORDER BY j.created_at ASC, j.job_id ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`.
+  - Persists a fresh `claim_token` (`uuid4().hex`), increments `claim_generation = claim_generation + 1`, and sets `worker_heartbeat_at = NOW()` **without** incrementing `attempt_count`.
+  - `attempt_count` is incremented only in `link_job_to_run()` inside TX 1 *after* `acquire_project_lease()` succeeds, so temporary project-lock contention never exhausts ETL retries.
+  - Every subsequent job state transition (`link_job_to_run`, `update_job_stage`, `complete_job_in_tx`, `_requeue_job`, `_fail_queued_job_with_run`) verifies `(claim_token, claim_generation)` and raises `JobOwnershipError` (or returns `False`) if a newer worker has reclaimed the job. `recover_stale_jobs` invalidates obsolete claims by clearing `claim_token = NULL` and incrementing `claim_generation`.
+  - Additive schema migration `sql/ddl/04_worker_claim_ownership.sql` (and `sql/ddl/04_rollback_worker_claim_ownership.sql`) adds `claim_token` and `claim_generation` on `pipecraft_test` only (`pipecraft` production remains unmigrated for 04).
 - **Bounded Polling & Graceful Shutdown (`ETLWorker`)**:
   - Polls on `poll_interval_seconds` (default `2.0s`), handles `SIGINT` / `SIGTERM` via a `threading.Event`, and supports `--once` and `--test-db`.
 
@@ -65,9 +67,9 @@ Schema constraints enforced in PostgreSQL:
 
 ## 6. Verification Results
 
-- **Python Pytest Suite (`.venv/bin/pytest`)**: **56 passed, 1 warning in 3.73s** (including 4 new integration tests in `tests/test_worker_and_jobs.py` on `pipecraft_test`: API auth + worker E2E, concurrent `SKIP LOCKED` claiming, stale job recovery/retry limits, and `UncertainCommitError` + invalid dataset handling).
+- **Python Pytest Suite (`.venv/bin/pytest`)**: **59 passed, 1 warning in 4.19s** (including 7 PostgreSQL worker/job integration tests in `tests/test_worker_and_jobs.py` on `pipecraft_test`: API auth + worker E2E, concurrent `SKIP LOCKED` claiming, stale job recovery/retry limits, `UncertainCommitError` + invalid dataset handling, stale claim ownership rejection vs Worker B completion, active project-lease contention preserving `attempt_count`, and genuine execution failures honoring `max_attempts`).
 - **CLI Incremental Regression (`pipecraft_test`)**: `DB_NAME=pipecraft_test .venv/bin/python -m src.main run --mode incremental` completed `run_id=1` (`status=success`).
-- **Frontend (`frontend/`)**: `npm run build` (`1.93s`), `npm run lint` (`0` errors), `npm test` (**6 passed** across 2 test files).
+- **Frontend (`frontend/`)**: `npm run build` (`2.12s`), `npm run lint` (`0` errors), `npm test` (**6 passed** across 2 test files).
 - **Production `pipecraft` DB**: Untouched (`prod_runs=8`, `prod_max_run=8`).
 
 ---

@@ -139,6 +139,8 @@ etl_jobs_table = Table(
     Column("started_at", DateTime(timezone=True)),
     Column("finished_at", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("claim_token", String(64)),
+    Column("claim_generation", BigInteger, nullable=False, default=0),
 )
 
 etl_pipeline_runs_table = Table(
@@ -170,6 +172,8 @@ def _row_to_job(row: Any) -> JobRecord:
         started_at=row.started_at,
         finished_at=row.finished_at,
         created_at=row.created_at,
+        claim_token=getattr(row, "claim_token", None),
+        claim_generation=int(getattr(row, "claim_generation", 0) or 0),
     )
 
 
