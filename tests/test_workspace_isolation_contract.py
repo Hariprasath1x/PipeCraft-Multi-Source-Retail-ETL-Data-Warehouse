@@ -42,9 +42,11 @@ from src.load.warehouse_loader import _resolve_surrogate_keys, upsert_dim_produc
 from src.pipeline import PipelineRunSummary
 from src.services.etl_service import (
     ETLExecutionRequest,
+    HeartbeatShutdownError,
     UncertainCommitError,
     _LeaseHeartbeatThread,
     execute_etl_batch,
+    resolve_lease_timing,
 )
 
 
@@ -425,9 +427,83 @@ def test_lease_heartbeat_thread_renews_and_propagates_fencing_error(
     hb.start()
     time.sleep(0.1)
     hb.stop()
+    # Repeated stop calls remain safe
+    hb.stop()
     assert calls >= 2
     with pytest.raises(LeaseFencingError):
         hb.raise_if_failed()
+
+
+def test_heartbeat_stop_raises_when_thread_hung_and_waits_when_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    in_renew = threading.Event()
+    release_renew = threading.Event()
+
+    class _HbEngine:
+        @contextmanager
+        def begin(self):
+            yield object()
+
+    def _slow_renew(_conn, _lease, ttl_seconds=300):
+        in_renew.set()
+        release_renew.wait(timeout=2.0)
+
+    monkeypatch.setattr("src.services.etl_service.renew_project_lease", _slow_renew)
+    lease = ProjectLease(1, 1, "cli", "tok", 1)
+
+    # Hung thread exceeds bounded join_timeout_seconds -> raises HeartbeatShutdownError
+    hb_hung = _LeaseHeartbeatThread(
+        _HbEngine(), lease, ttl_seconds=60, interval_seconds=0.01, join_timeout_seconds=0.05
+    )
+    hb_hung.start()
+    assert in_renew.wait(timeout=1.0)
+    with pytest.raises(HeartbeatShutdownError, match="did not terminate"):
+        hb_hung.stop()
+    release_renew.set()
+    hb_hung.stop()  # completes cleanly once unblocked
+
+
+@pytest.mark.parametrize(
+    ("ttl", "interval"),
+    [
+        (0, None),
+        (-5, None),
+        (10, 0.0),
+        (10, -1.0),
+        (10, 10.0),
+        (10, 15.0),
+    ],
+)
+def test_execute_etl_batch_rejects_invalid_lease_timing_before_db(
+    ttl: int,
+    interval: float | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    def _should_not_run(**_kw):
+        nonlocal called
+        called = True
+        raise AssertionError("get_engine must not be called for invalid timing")
+
+    monkeypatch.setattr("src.services.etl_service.get_engine", _should_not_run)
+    with pytest.raises(ValueError):
+        execute_etl_batch(
+            ETLExecutionRequest(
+                lease_ttl_seconds=ttl,
+                heartbeat_interval_seconds=interval,
+            )
+        )
+    assert called is False
+
+
+def test_resolve_lease_timing_valid_explicit_and_default_intervals() -> None:
+    assert resolve_lease_timing(300, 30.0) == 30.0
+    assert resolve_lease_timing(1, None) < 1.0
+    assert resolve_lease_timing(300, None) == 100.0
 
 
 def test_job_updates_raise_when_zero_rows_affected() -> None:

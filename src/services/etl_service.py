@@ -78,6 +78,10 @@ class UncertainCommitError(RuntimeError):
         )
 
 
+class HeartbeatShutdownError(RuntimeError):
+    """Raised when the lease heartbeat thread fails to terminate within its bounded timeout."""
+
+
 class _LeaseHeartbeatThread:
     """Dedicated background thread renewing a project lease using its own DB connections."""
 
@@ -87,11 +91,13 @@ class _LeaseHeartbeatThread:
         lease: ProjectLease,
         ttl_seconds: int,
         interval_seconds: float,
+        join_timeout_seconds: float = 5.0,
     ) -> None:
         self._engine = engine
         self._lease = lease
         self._ttl_seconds = ttl_seconds
         self._interval_seconds = interval_seconds
+        self._join_timeout_seconds = join_timeout_seconds
         self._stop_event = threading.Event()
         self._error: BaseException | None = None
         self._thread = threading.Thread(
@@ -121,9 +127,17 @@ class _LeaseHeartbeatThread:
             raise self._error
 
     def stop(self) -> None:
+        """Signal the heartbeat thread to stop and verify bounded termination."""
         self._stop_event.set()
+        if self._thread.ident is None:
+            return
         if self._thread.is_alive():
-            self._thread.join(timeout=5.0)
+            self._thread.join(timeout=self._join_timeout_seconds)
+        if self._thread.is_alive():
+            raise HeartbeatShutdownError(
+                f"Lease heartbeat thread '{self._thread.name}' did not terminate within "
+                f"{self._join_timeout_seconds}s; aborting to prevent concurrent lease activity."
+            )
 
 
 @dataclass(frozen=True)
@@ -239,8 +253,32 @@ def _extract_and_map_csv(
     return mapped, res.row_count
 
 
+def resolve_lease_timing(
+    lease_ttl_seconds: int,
+    heartbeat_interval_seconds: float | None,
+) -> float:
+    """Validate lease TTL and heartbeat interval; return effective interval in seconds."""
+    if lease_ttl_seconds <= 0:
+        raise ValueError("lease_ttl_seconds must be positive.")
+
+    if heartbeat_interval_seconds is not None:
+        if heartbeat_interval_seconds <= 0:
+            raise ValueError("heartbeat_interval_seconds must be positive.")
+        if heartbeat_interval_seconds >= lease_ttl_seconds:
+            raise ValueError(
+                "heartbeat_interval_seconds must be strictly less than lease_ttl_seconds."
+            )
+        return float(heartbeat_interval_seconds)
+
+    return lease_ttl_seconds / 3.0
+
+
 def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
     """Execute a workspace/project-scoped ETL batch with fenced lease & atomic completion."""
+    hb_interval = resolve_lease_timing(
+        request.lease_ttl_seconds,
+        request.heartbeat_interval_seconds,
+    )
     cfg = request.settings or get_settings()
     run_code = generate_run_id()
     engine = get_engine(use_test_db=request.use_test_db, settings=cfg)
@@ -257,12 +295,6 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
     db_run_id: int | None = None
     heartbeat: _LeaseHeartbeatThread | None = None
     tx2_attempted = False
-
-    hb_interval = (
-        request.heartbeat_interval_seconds
-        if request.heartbeat_interval_seconds is not None
-        else max(1.0, request.lease_ttl_seconds / 3.0)
-    )
 
     def _notify_stage(stage: str) -> None:
         if request.stage_callback:
