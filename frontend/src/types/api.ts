@@ -1,0 +1,140 @@
+export type JobStatus =
+  | 'queued'
+  | 'validating'
+  | 'extracting'
+  | 'transforming'
+  | 'loading'
+  | 'completed'
+  | 'failed'
+
+export type ExecutionMode = 'full' | 'incremental'
+
+export type DatasetType = 'products' | 'customers' | 'orders'
+
+export interface User {
+  user_id: number
+  email: string
+  full_name: string
+  workspace_id: number
+  workspace_name: string
+  created_at: string
+}
+
+export interface AuthResponse {
+  access_token: string
+  token_type: string
+  user: User
+}
+
+export interface LoginRequest {
+  email: string
+  password: string
+}
+
+export interface RegisterRequest {
+  email: string
+  password: string
+  full_name: string
+  workspace_name?: string
+}
+
+export interface Project {
+  project_id: number
+  workspace_id: number
+  name: string
+  description: string | null
+  dataset_count: number
+  last_run_status: JobStatus | null
+  last_run_at: string | null
+  created_at: string
+}
+
+export interface CreateProjectRequest {
+  name: string
+  description?: string
+}
+
+export interface PipelineRunSummary {
+  run_id: number
+  run_code: string
+  project_id: number
+  project_name: string
+  execution_mode: ExecutionMode
+  status: JobStatus
+  current_stage: string | null
+  records_processed: number
+  records_accepted: number
+  records_rejected: number
+  started_at: string
+  finished_at: string | null
+  error_message: string | null
+}
+
+export interface DashboardSummary {
+  total_runs: number
+  successful_runs: number
+  failed_runs: number
+  total_records_processed: number
+  total_records_rejected: number
+  latest_status: JobStatus | null
+  recent_runs: PipelineRunSummary[]
+  recent_projects: Project[]
+}
+
+export type DatasetStatus = 'pending_upload' | 'uploaded' | 'mapped' | 'invalid'
+
+export interface ColumnProfile {
+  name: string
+  detected_type: string
+  empty_count: number
+}
+
+export interface CanonicalFieldSpec {
+  field_name: string
+  required: boolean
+  expected_type: string
+}
+
+export interface UploadUrlResponse {
+  upload_token: string
+  upload_url: string
+  storage_key: string
+  expires_in_seconds: number
+  max_size_bytes: number
+}
+
+export interface Dataset {
+  dataset_id: number
+  workspace_id: number
+  project_id: number
+  dataset_type: DatasetType
+  original_filename: string
+  file_size_bytes: number
+  row_count: number
+  status: DatasetStatus
+  detected_columns: ColumnProfile[]
+  duplicate_columns: string[]
+  column_mapping: Record<string, string>
+  created_at: string
+}
+
+export interface DatasetPreview {
+  dataset_id: number
+  dataset_type: DatasetType
+  original_filename: string
+  total_row_count: number
+  detected_columns: ColumnProfile[]
+  duplicate_columns: string[]
+  sample_records: Record<string, unknown>[]
+  canonical_fields: CanonicalFieldSpec[]
+  suggested_mapping: Record<string, string>
+  current_mapping: Record<string, string>
+}
+
+export interface ColumnMappingResponse {
+  dataset_id: number
+  status: DatasetStatus
+  mapping: Record<string, string>
+  missing_required_fields: string[]
+  warnings: string[]
+}

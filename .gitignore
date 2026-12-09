@@ -16,6 +16,7 @@ __pycache__/
 # Runtime data & logs (keep sample data tracked)
 data/raw/
 data/rejected/
+data/uploads/
 logs/
 *.log
 
