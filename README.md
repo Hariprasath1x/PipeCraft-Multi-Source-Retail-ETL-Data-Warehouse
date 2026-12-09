@@ -3,119 +3,464 @@
 **Multi-Source ETL Pipeline & Retail Data Warehouse**  
 *From raw data to reliable insights.*
 
+[![Python 3.13](https://img.shields.io/badge/Python-3.13.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Pandas](https://img.shields.io/badge/Pandas-3.1.2-150458?logo=pandas&logoColor=white)](https://pandas.pydata.org/)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![SQLAlchemy 2.x](https://img.shields.io/badge/SQLAlchemy-2.1.10-D71F00)](https://www.sqlalchemy.org/)
+[![Pytest](https://img.shields.io/badge/Pytest-8.4.2-0A9EDC?logo=pytest&logoColor=white)](https://docs.pytest.org/)
+
+PipeCraft is a Python-based batch ETL pipeline that integrates product catalog data from a REST API and customer/order data from CSV files, validates and transforms incoming records with Pandas and NumPy, quarantines invalid rows, and loads clean data into a PostgreSQL star-schema data warehouse for analytical querying.
+
+---
+
+## Table of Contents
+
+- [1. Project Overview](#1-project-overview)
+- [2. Problem Statement](#2-problem-statement)
+- [3. Proposed Solution](#3-proposed-solution)
+- [4. Key Features](#4-key-features)
+- [5. Architecture Overview](#5-architecture-overview)
+- [6. End-to-End ETL Workflow](#6-end-to-end-etl-workflow)
+- [7. Data Modeling and Database Design](#7-data-modeling-and-database-design)
+- [8. Data Quality and Quarantine](#8-data-quality-and-quarantine)
+- [9. Incremental Loading and Reliability](#9-incremental-loading-and-reliability)
+- [10. Analytics and Business Value](#10-analytics-and-business-value)
+- [11. Technology Stack — Why These Technologies?](#11-technology-stack--why-these-technologies)
+- [12. Project Structure](#12-project-structure)
+- [13. Prerequisites](#13-prerequisites)
+- [14. Installation and Setup](#14-installation-and-setup)
+- [15. Quick Start](#15-quick-start)
+- [16. Running Tests](#16-running-tests)
+- [17. Sample Analytics](#17-sample-analytics)
+- [18. Results and Verification](#18-results-and-verification)
+- [19. Limitations and Future Enhancements](#19-limitations-and-future-enhancements)
+- [20. Conclusion](#20-conclusion)
+
 ---
 
 ## 1. Project Overview
 
-PipeCraft is a modular, batch-oriented Data Engineering ETL pipeline built in Python and PostgreSQL. It ingests product catalog data from a live REST API ([DummyJSON Products API](https://dummyjson.com/products)) alongside customer and order line-item datasets from CSV files, preserves immutable raw snapshots, cleans and validates records with Pandas and NumPy, quarantines invalid rows with full rejection reasons, and loads validated data into a PostgreSQL star-schema data warehouse with idempotent upserts and watermark-based incremental processing.
+PipeCraft is an end-to-end batch Data Engineering pipeline built to demonstrate production-aligned ETL patterns using Python and PostgreSQL. It solves a common retail analytics challenge: combining disparate operational data sources—an external REST API and local CSV feeds—into a single, query-ready dimensional warehouse without losing auditability or corrupting downstream metrics.
+
+**Who benefits from this system:**
+- **Data & Analytics Teams** receive clean, deduplicated, referentially intact star-schema tables ready for SQL reporting.
+- **Operations & Engineering Teams** gain per-run audit logs, raw source snapshots, quarantined bad records with clear failure reasons, and safe incremental reruns.
+
+**What the pipeline produces:**
+1. Immutable raw JSON and CSV snapshots under `data/raw/`.
+2. Quarantined invalid records under `data/rejected/<run_id>/`.
+3. Populated `staging`, `warehouse` (`dim_products`, `dim_customers`, `fact_sales`), and `metadata` tables in PostgreSQL.
+4. Verified business intelligence outputs via SQL queries in `sql/analytics/`.
+
+---
 
 ## 2. Problem Statement
 
-Retail analytics teams often struggle with fragmented operational data: product catalogs live in external APIs with inconsistent optional fields (such as missing brands), while customer and order feeds arrive as CSVs containing duplicates, whitespace/casing inconsistencies, negative quantities, malformed dates, and orphaned foreign keys. Loading these sources directly into analytics tables corrupts metrics and breaks downstream reporting. PipeCraft solves this by enforcing a strict **Raw → Transform & Quarantine → Staging → Star-Schema Warehouse** architecture with full run observability.
+Retail businesses rarely receive clean, unified data. Instead, operational data arrives from multiple systems with different schemas and reliability guarantees:
 
-## 3. Key Features
+- **Multiple Data Sources**: Product catalogs live in external REST APIs, while customer profiles and order transactions arrive as flat CSV exports.
+- **Inconsistent Formats & Missing Values**: Emails contain mixed casing and leading/trailing spaces; optional API attributes (such as `brand`) are omitted on generic items.
+- **Invalid & Duplicate Records**: Order feeds may include zero or negative quantities, malformed dates, duplicate line items, or references to unknown customers and products.
+- **Repeated Ingestion & Consistency Risks**: Re-running a naive `INSERT` script creates duplicate rows, while a partial failure mid-load leaves the warehouse in an inconsistent state.
+- **Lack of Analytical Structure**: Querying raw JSON or flat CSVs directly is slow, error-prone, and lacks foreign-key guarantees.
 
-- **Multi-Source Ingestion**: Paginated REST API extraction (`limit`/`skip`) and schema-validated CSV ingestion.
-- **Raw Data Preservation**: Timestamped JSON and CSV snapshots stored untouched under `data/raw/`.
-- **Pandas & NumPy Transformation**: Type coercion, whitespace/case normalization, derived net revenue calculations, and deterministic duplicate handling.
-- **Quarantine Layer**: Invalid and orphaned records are isolated under `data/rejected/<run_id>/` with all applicable failure reasons preserved.
-- **PostgreSQL Star Schema**: Surrogate-key dimensions (`dim_products`, `dim_customers`) and multi-item `fact_sales` with `(order_id, order_item_id)` uniqueness.
-- **Idempotent & Incremental Loading**: `INSERT ... ON CONFLICT DO UPDATE` upserts paired with `metadata.etl_watermarks` and `>=` tie-safe filtering.
-- **Observability & Safety**: Run tracking in `metadata.etl_pipeline_runs`, transactional rollbacks on failure, and a mandatory `pipecraft_test` isolation guard for integration tests.
-- **Single-Command CLI & Analytical SQL**: One-command execution (`python -m src.main run`) and five ready-to-run business intelligence SQL queries.
+**Example:** A retail order export contains two valid line items for `ORD-1001`, a duplicate of `(ORD-1001, 2)`, and an invalid row `ORD-9002` with `quantity = -3`. Loading this directly into a reporting table inflates revenue, breaks uniqueness, and distorts average order value.
 
-## 4. Architecture Diagram
+---
+
+## 3. Proposed Solution
+
+PipeCraft addresses each operational challenge with a dedicated architectural layer:
+
+| Business / Data Problem | PipeCraft Solution |
+|---|---|
+| Multiple source formats | Paginated REST API extractor (`api_extractor.py`) and schema-checked CSV extractor (`csv_extractor.py`) |
+| Loss of original source payloads | Timestamped raw JSON and CSV snapshots saved untouched under `data/raw/` |
+| Inconsistent text, dates, and missing fields | Pandas & NumPy standardization (`product_transformer.py`, `customer_transformer.py`, `order_transformer.py`) |
+| Invalid, duplicate, or orphaned records | Non-short-circuiting `ValidationAccumulator` and per-run quarantine CSVs under `data/rejected/<run_id>/` |
+| Repeated ingestion & duplicate rows | Timestamp-based watermarks (`>=` tie-safe) paired with PostgreSQL `ON CONFLICT DO UPDATE` upserts |
+| Unstructured analytical storage | Star schema in `warehouse` schema (`dim_products`, `dim_customers`, `fact_sales`) with surrogate keys |
+| Partial-load corruption on failure | Explicit SQLAlchemy transaction boundaries with automatic rollback |
+| Lack of execution visibility | Run history in `metadata.etl_pipeline_runs` and watermarks in `metadata.etl_watermarks` |
+| Business reporting needs | Five analytical SQL queries in `sql/analytics/` |
+
+---
+
+## 4. Key Features
+
+- **Multi-Source Extraction**: Fetches all products from the DummyJSON REST API and ingests customer and order CSV datasets.
+- **Paginated REST API Extraction**: Respects `total`, `limit`, and `skip` with configurable request timeouts and HTTP/JSON error handling.
+- **CSV Ingestion**: Validates required column headers before processing without mutating source values.
+- **Raw Snapshot Preservation**: Copies original API responses and CSV files to `data/raw/` before any transformation.
+- **Data Transformation**: Normalizes whitespace, email casing, title casing, date/timestamp types, missing `brand` defaults (`Generic`), and computes `net_amount`.
+- **Data Quality Validation**: Enforces required fields, numeric ranges, positive quantities, valid dates, deterministic deduplication, and referential integrity.
+- **Rejected-Record Quarantine**: Saves failed rows with original values, `source_name`, all applicable `rejection_reasons`, and `pipeline_run_id`.
+- **PostgreSQL Staging Layer**: Refreshes `staging.stg_products`, `staging.stg_customers`, and `staging.stg_orders` in batch per run.
+- **Star-Schema Warehouse**: Loads `warehouse.dim_products`, `warehouse.dim_customers`, and `warehouse.fact_sales` with foreign key constraints.
+- **Surrogate Key Resolution**: Maps natural keys (`product_id`, `customer_id`) to warehouse-generated integer surrogate keys (`product_key`, `customer_key`).
+- **Incremental Loading**: Filters records using `metadata.etl_watermarks` (`source_updated_at >= last_watermark_ts`).
+- **Idempotent UPSERT**: Uses PostgreSQL `INSERT ... ON CONFLICT DO UPDATE` on natural/business keys so reruns never create duplicates.
+- **Transaction Handling**: Wraps staging + warehouse + watermark updates in one atomic transaction that rolls back on error.
+- **Pipeline Execution Tracking**: Records `running`, `success`, and `failed` runs in `metadata.etl_pipeline_runs` in isolated transactions.
+- **Analytical SQL Queries**: Five ready-to-run business queries under `sql/analytics/`.
+- **Automated Testing**: 23 Pytest unit and integration tests using an isolated `pipecraft_test` database with a mandatory safety guard.
+
+---
+
+## 5. Architecture Overview
 
 ```mermaid
-flowchart LR
-    subgraph Sources
-        API["DummyJSON Products API"]
-        CustCSV["Customers CSV"]
-        OrdCSV["Orders CSV"]
+flowchart TB
+    subgraph Sources["Data Sources"]
+        API["DummyJSON Products API<br/>(REST JSON, paginated)"]
+        CustCSV["Customers CSV<br/>(data/sample/customers.csv)"]
+        OrdCSV["Orders CSV<br/>(data/sample/orders.csv)"]
     end
 
-    subgraph Extraction["Extract & Preserve Raw"]
+    subgraph Extraction["Extraction & Raw Layer"]
         APIExt["api_extractor.py"]
         CSVExt["csv_extractor.py"]
-        Raw["data/raw/<br/>JSON & CSV Snapshots"]
+        Raw[("data/raw/<br/>Timestamped JSON & CSV Snapshots")]
     end
 
-    subgraph Transform["Transform, Validate & Quarantine"]
-        Clean["Pandas Cleaning &<br/>Standardization"]
-        Val["Validation &<br/>Referential Integrity"]
-        Quar["Quarantine<br/>data/rejected/&lt;run_id&gt;/"]
+    subgraph Transformation["Transformation & Quarantine"]
+        Coord["coordinator.py<br/>(Products -> Customers -> Orders)"]
+        Val["Cleaning, Validation &<br/>Referential Integrity"]
+        Quar[("Quarantine<br/>data/rejected/&lt;run_id&gt;/")]
     end
 
-    subgraph WarehouseDB["PostgreSQL (pipecraft)"]
-        Stg["staging.*<br/>stg_products, stg_customers, stg_orders"]
-        DimP["warehouse.dim_products"]
-        DimC["warehouse.dim_customers"]
-        Fact["warehouse.fact_sales"]
-        Meta["metadata.*<br/>etl_pipeline_runs, etl_watermarks"]
+    subgraph Postgres["PostgreSQL 16 (pipecraft)"]
+        Staging["staging schema<br/>stg_products | stg_customers | stg_orders"]
+        subgraph Warehouse["warehouse schema (Star Schema)"]
+            DimP["dim_products"]
+            DimC["dim_customers"]
+            Fact["fact_sales"]
+        end
+        Meta["metadata schema<br/>etl_pipeline_runs | etl_watermarks"]
     end
 
-    Analytics["Analytical SQL<br/>sql/analytics/*.sql"]
+    subgraph Analytics["Analytics"]
+        SQL["sql/analytics/*.sql<br/>Revenue, Top Products, Categories, Customers, Trends"]
+    end
 
-    API --> APIExt --> Raw
-    CustCSV --> CSVExt --> Raw
-    OrdCSV --> CSVExt --> Raw
+    API --> APIExt
+    CustCSV --> CSVExt
+    OrdCSV --> CSVExt
 
-    APIExt --> Clean
-    CSVExt --> Clean
-    Clean --> Val
+    APIExt --> Raw
+    CSVExt --> Raw
+    APIExt --> Coord
+    CSVExt --> Coord
+
+    Coord --> Val
     Val -->|Rejected Rows| Quar
-    Val -->|Validated Rows| Stg
+    Val -->|Valid Rows| Staging
 
-    Stg --> DimP
-    Stg --> DimC
-    DimP -->|Surrogate Keys| Fact
-    DimC -->|Surrogate Keys| Fact
-    Stg --> Fact
+    Staging --> DimP
+    Staging --> DimC
+    Staging --> Fact
+    DimP -->|product_key FK| Fact
+    DimC -->|customer_key FK| Fact
 
-    Fact --> Analytics
-    DimP --> Analytics
-    DimC --> Analytics
-    Meta -.->|Watermarks & Run Logs| Stg
+    Meta -.->|Read/Update Watermarks & Run Logs| Staging
+    Fact --> SQL
+    DimP --> SQL
+    DimC --> SQL
 ```
 
-## 5. Technology Stack
+---
 
-| Layer | Technology |
+## 6. End-to-End ETL Workflow
+
+```mermaid
+flowchart TD
+    Start(["CLI: python -m src.main run"]) --> LoadCfg["Load .env via config/settings.py"]
+    LoadCfg --> ConnectDB["Initialize SQLAlchemy Engine (postgresql+psycopg)"]
+    ConnectDB --> StartMeta["Insert 'running' row in metadata.etl_pipeline_runs"]
+
+    StartMeta --> ExtAPI["Extract Products from DummyJSON API"]
+    ExtAPI --> ExtCSV["Extract Customers & Orders CSVs"]
+    ExtCSV --> SaveRaw["Preserve Raw Snapshots in data/raw/"]
+
+    SaveRaw --> TransProd["Transform & Validate Products"]
+    TransProd --> TransCust["Transform & Validate Customers"]
+    TransCust --> TransOrd["Transform & Validate Orders + FK Checks"]
+
+    TransOrd --> Branch{"Valid vs Rejected"}
+    Branch -->|Rejected| WriteQuar["Write Quarantine CSVs to data/rejected/&lt;run_id&gt;/"]
+    Branch -->|Valid| BeginTx["BEGIN PostgreSQL Data Transaction"]
+
+    BeginTx --> LoadStg["Truncate & Batch-Insert staging.*"]
+    LoadStg --> ReadWM["Read metadata.etl_watermarks (if incremental)"]
+    ReadWM --> UpsertDim["Upsert dim_products & dim_customers"]
+    UpsertDim --> ResolveKey["Resolve Natural IDs -> Surrogate Keys"]
+    ResolveKey --> UpsertFact["Upsert fact_sales on (order_id, order_item_id)"]
+    UpsertFact --> AdvWM["Advance metadata.etl_watermarks"]
+    AdvWM --> CommitTx["COMMIT Data Transaction"]
+
+    CommitTx --> MarkOK["Update etl_pipeline_runs: status='success'"]
+    MarkOK --> Done(["Exit 0 + Print Summary"])
+
+    BeginTx -.->|Any Exception| RollbackTx["ROLLBACK Data Transaction<br/>(Warehouse & Watermarks unchanged)"]
+    RollbackTx --> MarkFail["Update etl_pipeline_runs: status='failed'"]
+    MarkFail --> FailExit(["Exit 1 + Log Exception"])
+```
+
+---
+
+## 7. Data Modeling and Database Design
+
+PipeCraft organizes PostgreSQL into three schemas (`staging`, `warehouse`, `metadata`), defined in [sql/ddl/01_create_schemas_and_tables.sql](sql/ddl/01_create_schemas_and_tables.sql) and [sql/ddl/02_phase4_safe_migrations.sql](sql/ddl/02_phase4_safe_migrations.sql) (see [docs/DATABASE.md](docs/DATABASE.md) for full details):
+
+```mermaid
+erDiagram
+    stg_products {
+        INTEGER product_id
+        VARCHAR title
+        VARCHAR category
+        VARCHAR brand
+        VARCHAR sku
+        NUMERIC unit_price
+        NUMERIC discount_percentage
+        NUMERIC rating
+        INTEGER stock
+        VARCHAR availability_status
+        TIMESTAMPTZ source_created_at
+        TIMESTAMPTZ source_updated_at
+        TIMESTAMPTZ staged_at
+    }
+
+    stg_customers {
+        VARCHAR customer_id
+        VARCHAR full_name
+        VARCHAR email
+        VARCHAR city
+        VARCHAR country
+        VARCHAR segment
+        DATE signup_date
+        TIMESTAMPTZ source_updated_at
+        TIMESTAMPTZ staged_at
+    }
+
+    stg_orders {
+        VARCHAR order_id
+        INTEGER order_item_id
+        VARCHAR customer_id
+        INTEGER product_id
+        DATE order_date
+        INTEGER quantity
+        NUMERIC unit_price
+        NUMERIC discount_amount
+        NUMERIC net_amount
+        VARCHAR order_status
+        TIMESTAMPTZ updated_at
+        TIMESTAMPTZ staged_at
+    }
+
+    dim_products {
+        INTEGER product_key PK
+        INTEGER product_id UK
+        VARCHAR title
+        VARCHAR category
+        VARCHAR brand
+        VARCHAR sku
+        NUMERIC unit_price
+        NUMERIC discount_percentage
+        NUMERIC rating
+        INTEGER stock
+        VARCHAR availability_status
+        TIMESTAMPTZ source_created_at
+        TIMESTAMPTZ source_updated_at
+        TIMESTAMPTZ loaded_at
+        TIMESTAMPTZ updated_at
+    }
+
+    dim_customers {
+        INTEGER customer_key PK
+        VARCHAR customer_id UK
+        VARCHAR full_name
+        VARCHAR email
+        VARCHAR city
+        VARCHAR country
+        VARCHAR segment
+        DATE signup_date
+        TIMESTAMPTZ source_updated_at
+        TIMESTAMPTZ loaded_at
+        TIMESTAMPTZ updated_at
+    }
+
+    fact_sales {
+        INTEGER sales_key PK
+        VARCHAR order_id
+        INTEGER order_item_id
+        INTEGER product_key FK
+        INTEGER customer_key FK
+        DATE order_date
+        INTEGER quantity
+        NUMERIC unit_price
+        NUMERIC discount_amount
+        NUMERIC net_amount
+        VARCHAR order_status
+        TIMESTAMPTZ source_updated_at
+        TIMESTAMPTZ loaded_at
+        TIMESTAMPTZ updated_at
+    }
+
+    etl_pipeline_runs {
+        BIGINT run_id PK
+        VARCHAR run_code
+        VARCHAR pipeline_name
+        VARCHAR run_mode
+        TIMESTAMPTZ started_at
+        TIMESTAMPTZ finished_at
+        VARCHAR status
+        INTEGER records_extracted
+        INTEGER records_loaded
+        INTEGER records_rejected
+        TEXT error_message
+    }
+
+    etl_watermarks {
+        VARCHAR pipeline_name PK
+        TIMESTAMPTZ last_watermark_ts
+        TIMESTAMPTZ updated_at
+    }
+
+    dim_products ||--o{ fact_sales : "product_key"
+    dim_customers ||--o{ fact_sales : "customer_key"
+```
+
+### Key Design Decisions
+- **Fact Table Grain**: One row per **order line item** in `warehouse.fact_sales`.
+- **Composite Business Key**: A single order can contain multiple distinct products. Enforcing uniqueness on `order_id` alone would drop or overwrite multi-item lines, so `fact_sales` enforces `CONSTRAINT uq_fact_sales_order_item UNIQUE (order_id, order_item_id)`.
+- **Natural vs. Surrogate Keys**: `dim_products` and `dim_customers` use source natural keys (`product_id`, `customer_id`) for idempotent `ON CONFLICT` upserts, while `fact_sales` joins on compact warehouse-generated surrogate integer keys (`product_key`, `customer_key`).
+
+---
+
+## 8. Data Quality and Quarantine
+
+Every dataset passes through Pandas/NumPy validation (`src/transform/`) before reaching PostgreSQL:
+
+- **Products**: Validates positive `product_id`, non-empty `title`, `unit_price >= 0`, `0 <= discount_percentage <= 100`, `0 <= rating <= 5`, and `stock >= 0`. Normalizes missing `brand` values (92 of 194 DummyJSON items) to `"Generic"`.
+- **Customers**: Trims whitespace, lowercases `email`, title-cases `city`/`country`/`segment` (preserving cleanable quirks like `CUST-0002`), validates email regex and `signup_date`, and deduplicates on `customer_id`.
+- **Orders**: Validates `order_id`, `order_item_id >= 1`, `quantity > 0`, `unit_price >= 0`, `discount_amount >= 0`, `net_amount >= 0`, `order_date`, composite key `(order_id, order_item_id)` uniqueness, and referential integrity against valid `customer_id` and `product_id` sets.
+
+### Verified Sample Reconciliation
+
+| Dataset | Input | Valid | Rejected | Notes |
+|---|---:|---:|---:|---|
+| Products (DummyJSON API) | 194 | 194 | 0 | 92 missing `brand` values normalized to `Generic` |
+| Customers (Synthetic CSV) | 29 | 25 | 4 | Rejected: duplicate ID, missing ID, missing email, invalid date |
+| Orders (Synthetic CSV) | 56 | 50 | 6 | Rejected: duplicate line item, missing IDs, `quantity <= 0`, invalid date |
+
+Rejected records are never silently dropped. They are written with original unmutated values, `source_name`, `rejection_reasons`, and `pipeline_run_id` to `data/rejected/<run_id>/<source>_rejected.csv`. See [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md).
+
+**Illustrative Quarantine Example** *(example format, not a live database row)*:
+```csv
+order_id,order_item_id,customer_id,product_id,order_date,quantity,unit_price,discount_amount,order_status,updated_at,rejection_reasons,source_name,pipeline_run_id
+ORD-9002,1,CUST-0004,3,2026-02-17,-3,14.99,0.0,completed,2026-02-17T10:30:00+00:00,"invalid_quantity; negative_net_amount",orders,run_20261209_155344_4d327f
+```
+
+---
+
+## 9. Incremental Loading and Reliability
+
+```mermaid
+sequenceDiagram
+    participant CLI as Pipeline Orchestrator
+    participant Meta as metadata.*
+    participant WH as staging.* & warehouse.*
+
+    Note over CLI,WH: Successful Incremental Run
+    CLI->>Meta: INSERT etl_pipeline_runs (status='running')
+    CLI->>WH: BEGIN Transaction
+    CLI->>WH: Truncate & Load staging.*
+    CLI->>Meta: SELECT last_watermark_ts
+    CLI->>WH: Filter source_updated_at >= watermark & UPSERT dims/fact
+    CLI->>Meta: UPSERT etl_watermarks = max(source_updated_at)
+    CLI->>WH: COMMIT Transaction
+    CLI->>Meta: UPDATE etl_pipeline_runs (status='success')
+
+    Note over CLI,WH: Failed Run (Safe Rollback)
+    CLI->>Meta: INSERT etl_pipeline_runs (status='running')
+    CLI->>WH: BEGIN Transaction
+    WH--xCLI: Exception during warehouse load
+    CLI->>WH: ROLLBACK (staging, warehouse & watermarks unchanged)
+    CLI->>Meta: UPDATE etl_pipeline_runs (status='failed', error_message)
+```
+
+- **Boundary Tie-Safety (`>=`)**: Filtering uses `source_updated_at >= last_watermark_ts` so records sharing the exact boundary timestamp are never skipped.
+- **Idempotency**: `INSERT ... ON CONFLICT DO UPDATE` ensures re-processing boundary rows updates attributes in place without creating duplicates.
+- **Known Limitations**: Timestamp-based watermarks do not detect hard deletes at the source, and late-arriving records with `updated_at` older than the current watermark would be missed. This is batch incremental loading, not full log-based CDC.
+
+---
+
+## 10. Analytics and Business Value
+
+Five analytical SQL scripts in `sql/analytics/` join `warehouse.fact_sales` with `dim_products` and `dim_customers`:
+
+| Query File | Business Question Answered |
 |---|---|
-| Language | Python 3.13 |
-| Data Processing | Pandas 3.1.2, NumPy 2.5.5 |
-| HTTP Ingestion | Requests 2.34.2 |
-| Database & ORM/Core | PostgreSQL 16, SQLAlchemy 2.1.10, psycopg v3 (`psycopg[binary]` 3.3.10) |
-| Configuration | `python-dotenv` 1.2.4 |
-| Testing | Pytest 8.4.2 |
+| `01_sales_summary.sql` | Overall orders, line items, units sold, gross/net revenue, discounts, and AOV |
+| `02_top_products.sql` | Top 10 products ranked by net revenue and units sold |
+| `03_category_performance.sql` | Revenue share percentage, order volume, and discounts by category |
+| `04_customer_analysis.sql` | Customer lifetime net spend, order frequency, and active date range |
+| `05_monthly_sales_trend.sql` | Month-over-month revenue and discount trends via `DATE_TRUNC` |
 
-## 6. Data Sources & Dataset Description
+### Verified Business Metrics (`pipecraft` Warehouse)
 
-- **Products (Live REST API)**: Fetched from `https://dummyjson.com/products` using `limit`/`skip` pagination (`194` products). Note: 92 products omit `brand` in the API payload and are standardized to `"Generic"` during transformation.
-- **Customers (Synthetic CSV)**: `data/sample/customers.csv` (`29` rows) generated deterministically (`seed=42`) via `src/utils/sample_data.py`. Includes `25` valid profiles (`CUST-0001`–`CUST-0025`, with a cleanable whitespace/casing quirk on `CUST-0002`) and `4` intentional data-quality issues.
-- **Orders (Synthetic CSV)**: `data/sample/orders.csv` (`56` rows) generated deterministically (`seed=42`). Includes `50` valid order line items across `20` multi-item orders (`ORD-1001`–`ORD-1020`) and `6` intentional data-quality issues.
+| Metric | Verified Result |
+|---|---:|
+| Total orders | 20 |
+| Order items | 50 |
+| Units sold | 156 |
+| Gross revenue | 9,846.80 |
+| Discounts | 485.62 |
+| Net revenue | 9,361.18 |
+| Average order value | 468.06 |
 
-> **Disclosure**: Product data comes from DummyJSON, while customer and order datasets are synthetic. The pipeline runs locally against PostgreSQL 16; cloud deployment is not implemented.
+---
 
-## 7. Project Directory Structure
+## 11. Technology Stack — Why These Technologies?
+
+| Technology | Version | Purpose in PipeCraft | Why It Was Selected |
+|---|---|---|---|
+| Python | 3.13.14 | Core ETL language & CLI | Clean modular structure, strong typing, rich data ecosystem |
+| Pandas & NumPy | 3.1.2 / 2.5.5 | Cleaning, validation & derivations | Ideal for batch datasets of this scale with expressive vectorized checks |
+| PostgreSQL | 16 | Staging, warehouse & metadata DB | Strong ACID transactions, `ON CONFLICT` upserts, FK integrity, analytical SQL |
+| SQLAlchemy | 2.1.10 | DB engine & parameterized SQL Core | Safe connection pooling, explicit transaction blocks, dialect-agnostic Core |
+| Psycopg 3 | 3.3.10 | PostgreSQL driver (`postgresql+psycopg://`) | Modern PostgreSQL adapter with native Python 3.13 binary wheel support |
+| Requests | 2.34.2 | Paginated DummyJSON API client | Simple, reliable HTTP client with timeout and status-code handling |
+| python-dotenv | 1.2.4 | `.env` configuration loading | Keeps credentials out of source code and Git |
+| Pytest | 8.4.2 | Unit & integration test suite | Clean fixtures, monkeypatching, and parameterized test cases |
+
+**When to scale beyond this stack:** If data volumes grew to tens of millions of rows per batch, distributed processing (**Apache Spark**), workflow scheduling (**Apache Airflow**), event streaming (**Kafka**), or a cloud warehouse (**Snowflake / BigQuery / Redshift**) would become appropriate. Those tools are intentionally not included here to keep PipeCraft lightweight and focused.
+
+---
+
+## 12. Project Structure
 
 ```text
 pipecraft/
-├── .env.example
-├── .gitignore
-├── pytest.ini
-├── requirements.txt
-├── README.md
+├── .env.example                           # Environment variable template (no secrets)
+├── .gitignore                             # Excludes .env, .venv, raw/rejected data, logs
+├── pytest.ini                             # Pytest configuration
+├── requirements.txt                       # Pinned Python dependencies
+├── start.sh                               # macOS/Linux setup & execution script
+├── start.bat                              # Windows setup & execution script
+├── README.md                              # Project landing page
 ├── config/
-│   └── settings.py                  # Environment-based configuration
+│   ├── __init__.py
+│   └── settings.py                        # Dataclass settings loaded from .env
 ├── data/
-│   ├── sample/                      # Deterministic sample CSVs & documentation
-│   ├── raw/                         # Timestamped raw JSON/CSV snapshots (gitignored)
-│   └── rejected/                    # Per-run quarantined CSVs (gitignored)
+│   └── sample/
+│       ├── README.md                      # Documentation of intentional data-quality edge cases
+│       ├── customers.csv                  # 29 synthetic customer rows
+│       └── orders.csv                     # 56 synthetic order line-item rows
 ├── docs/
-│   ├── DATABASE.md                  # Schema, ER diagram, keys & grain
-│   ├── ETL_WORKFLOW.md              # Step-by-step flow & watermark lifecycle
-│   └── DATA_QUALITY.md              # Validation rules & quarantine details
+│   ├── DATABASE.md                        # Schema, ER diagram, keys & grain
+│   ├── DATA_QUALITY.md                    # Validation rules & quarantine details
+│   └── ETL_WORKFLOW.md                    # Execution flow & watermark lifecycle
 ├── sql/
 │   ├── ddl/
 │   │   ├── 01_create_schemas_and_tables.sql
@@ -127,160 +472,209 @@ pipecraft/
 │       ├── 04_customer_analysis.sql
 │       └── 05_monthly_sales_trend.sql
 ├── src/
-│   ├── main.py                      # Single-command CLI entrypoint
-│   ├── pipeline.py                  # End-to-end ETL orchestrator
-│   ├── db/connection.py             # SQLAlchemy + psycopg v3 engine helpers
+│   ├── __init__.py
+│   ├── main.py                            # Single-command CLI (`python -m src.main run`)
+│   ├── pipeline.py                        # End-to-end ETL orchestrator
+│   ├── db/
+│   │   ├── __init__.py
+│   │   └── connection.py                  # SQLAlchemy engine & connectivity check
 │   ├── extract/
-│   │   ├── api_extractor.py         # DummyJSON paginated extractor
-│   │   └── csv_extractor.py         # CSV reader & header validator
+│   │   ├── __init__.py
+│   │   ├── api_extractor.py               # DummyJSON paginated extractor + raw JSON
+│   │   └── csv_extractor.py               # CSV reader + header validation + raw CSV
 │   ├── transform/
-│   │   ├── coordinator.py           # Ordered transformation runner
-│   │   ├── product_transformer.py   # Product cleaning & validation
-│   │   ├── customer_transformer.py  # Customer cleaning & validation
-│   │   ├── order_transformer.py     # Order validation & FK integrity
-│   │   ├── validators.py            # Shared Pandas/NumPy validation helpers
-│   │   └── quarantine.py            # Rejected-record CSV writer
+│   │   ├── __init__.py
+│   │   ├── coordinator.py                 # Ordered transform runner & quarantine trigger
+│   │   ├── product_transformer.py         # Product cleaning & validation
+│   │   ├── customer_transformer.py        # Customer cleaning & validation
+│   │   ├── order_transformer.py           # Order validation & FK integrity checks
+│   │   ├── validators.py                  # Shared Pandas/NumPy validation helpers
+│   │   └── quarantine.py                  # Rejected-record CSV writer
 │   ├── load/
-│   │   ├── staging_loader.py        # Batch staging table refresh
-│   │   ├── warehouse_loader.py      # Dimension/fact upserts & key resolution
-│   │   └── metadata_loader.py       # Run logging & watermark persistence
+│   │   ├── __init__.py
+│   │   ├── staging_loader.py              # Truncate & batch-insert staging.*
+│   │   ├── warehouse_loader.py            # Upsert dims, resolve keys, upsert fact_sales
+│   │   └── metadata_loader.py             # Run logs & watermark persistence
 │   └── utils/
-│       ├── logger.py                # Console & file logging
-│       └── sample_data.py           # Deterministic CSV generator
+│       ├── __init__.py
+│       ├── logger.py                      # Console & file logging (`logs/pipecraft.log`)
+│       └── sample_data.py                 # Deterministic synthetic CSV generator (seed=42)
 └── tests/
-    ├── conftest.py                  # pipecraft_test fixtures & safety guard
-    ├── test_extractors.py
-    ├── test_transformers.py
-    └── test_warehouse_and_pipeline.py
+    ├── __init__.py
+    ├── conftest.py                        # `pipecraft_test` fixtures & DB safety guard
+    ├── test_extractors.py                 # Mocked API & CSV extractor tests
+    ├── test_transformers.py               # Cleaning, validation & quarantine tests
+    └── test_warehouse_and_pipeline.py     # Staging, warehouse, watermark, CLI & rollback tests
 ```
 
-## 8. Database Architecture
+---
 
-The `pipecraft` PostgreSQL database is organized into three schemas (mirrored in `pipecraft_test` for automated testing):
-- **`staging`**: Batch landing tables (`stg_products`, `stg_customers`, `stg_orders`) refreshed per run with validated records only.
-- **`warehouse`**: Star-schema analytical tables (`dim_products`, `dim_customers`, `fact_sales`).
-- **`metadata`**: Operational control tables (`etl_pipeline_runs`, `etl_watermarks`).
+## 13. Prerequisites
 
-See [docs/DATABASE.md](docs/DATABASE.md) for the full ER diagram and column-level details.
+- **Python**: `3.13+` (verified on `3.13.14`)
+- **PostgreSQL**: `16+` (verified on `16.15`) running locally
+- **Git**: For cloning and version control
+- **Supported OS**: macOS / Linux (`./start.sh`) and Windows (`start.bat`)
+- **Environment Configuration**: Local `.env` created from `.env.example`
 
-## 9. Star-Schema Explanation
+---
 
-- **`warehouse.dim_products`**: Uses surrogate key `product_key` (`SERIAL PK`) and natural key `product_id` (`UNIQUE`). Stores descriptive attributes (`title`, `category`, `brand`, `sku`, `unit_price`, `discount_percentage`, `rating`, `stock`, `availability_status`).
-- **`warehouse.dim_customers`**: Uses surrogate key `customer_key` (`SERIAL PK`) and natural key `customer_id` (`UNIQUE`). Stores customer attributes (`full_name`, `email`, `city`, `country`, `segment`, `signup_date`).
-- **`warehouse.fact_sales`**: Grain is **one row per order line item**. References `dim_products(product_key)` and `dim_customers(customer_key)`, and enforces uniqueness on `(order_id, order_item_id)` so multi-item orders are preserved without collisions.
+## 14. Installation and Setup
 
-## 10. ETL Workflow (Step by Step)
+1. **Clone and enter the repository:**
+   ```bash
+   git clone <your-repo-url>
+   cd pipecraft
+   ```
 
-1. Generate a unique `run_code` and record a `running` entry in `metadata.etl_pipeline_runs`.
-2. Extract products (DummyJSON API) and customers/orders (CSVs), saving raw snapshots to `data/raw/`.
-3. Transform and validate in dependency order (`products` → `customers` → `orders`), quarantining rejected rows to `data/rejected/<run_id>/`.
-4. Within a single PostgreSQL transaction:
-   - Truncate and batch-load `staging.*` tables.
-   - Filter records using `metadata.etl_watermarks` (when running in `incremental` mode).
-   - Upsert `dim_products` and `dim_customers`, resolve surrogate keys, and upsert `fact_sales`.
-   - Advance `metadata.etl_watermarks` only after warehouse upserts succeed.
-5. Mark the run `success` (or roll back the data transaction and mark `failed` with the error message).
+2. **Create and activate a virtual environment, then install dependencies:**
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate        # macOS/Linux
+   # .venv\Scripts\activate         # Windows
 
-See [docs/ETL_WORKFLOW.md](docs/ETL_WORKFLOW.md) for the workflow diagram and transaction details.
+   python -m pip install -r requirements.txt
+   ```
 
-## 11. Data Quality & Quarantine Strategy
+3. **Configure environment variables:**
+   ```bash
+   cp .env.example .env
+   ```
+   Edit `.env` with your local PostgreSQL settings (`DB_HOST`, `DB_PORT`, `DB_NAME`, `TEST_DB_NAME`, `DB_USER`, `DB_PASSWORD`).
 
-Invalid records are never silently dropped. Every validation check appends failure reasons to a per-row `ValidationAccumulator`, allowing a single row to retain multiple rejection reasons (e.g., `invalid_quantity; negative_net_amount`). Rejected rows are written with their original source values, `source_name`, `rejection_reasons`, and `pipeline_run_id` to `data/rejected/<run_id>/<source>_rejected.csv`. See [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md).
+4. **Create PostgreSQL databases and apply DDL:**
+   ```bash
+   psql -d postgres -c "CREATE DATABASE pipecraft;"
+   psql -d postgres -c "CREATE DATABASE pipecraft_test;"
 
-## 12. Incremental Loading & Idempotency
+   psql -d pipecraft -f sql/ddl/01_create_schemas_and_tables.sql
+   psql -d pipecraft -f sql/ddl/02_phase4_safe_migrations.sql
 
-- **Watermarks**: `metadata.etl_watermarks` stores the latest processed source timestamp (`source_updated_at` / `updated_at`) per source.
-- **Tie-Safe Filtering**: Incremental selection uses `>= watermark` so records sharing a boundary timestamp are not skipped.
-- **Idempotency**: Warehouse tables use PostgreSQL `INSERT ... ON CONFLICT DO UPDATE` on natural/business keys (`product_id`, `customer_id`, and `(order_id, order_item_id)`), ensuring reruns never create duplicate rows.
+   psql -d pipecraft_test -f sql/ddl/01_create_schemas_and_tables.sql
+   psql -d pipecraft_test -f sql/ddl/02_phase4_safe_migrations.sql
+   ```
 
-## 13. Pipeline Metadata & Monitoring
+5. **Run the pipeline:**
+   ```bash
+   python -m src.main run --mode incremental
+   ```
 
-`metadata.etl_pipeline_runs` logs `run_id`, `run_code`, `pipeline_name`, `run_mode`, `started_at`, `finished_at`, `status` (`running`, `success`, `failed`), `records_extracted`, `records_loaded`, `records_rejected`, and `error_message`. Metadata commits are isolated from the main data transaction so failures are always recorded.
+---
 
-## 14. Analytical SQL Use Cases
+## 15. Quick Start
 
-Five analytical queries in `sql/analytics/` query the `warehouse` star schema:
-1. `01_sales_summary.sql` — Total orders, line items, units sold, gross/net revenue, discounts, and AOV.
-2. `02_top_products.sql` — Top 10 products by net revenue and units sold.
-3. `03_category_performance.sql` — Revenue share percentage and volume by category.
-4. `04_customer_analysis.sql` — Customer lifetime net spend, order counts, and purchase date range.
-5. `05_monthly_sales_trend.sql` — Monthly revenue and discount trends via `DATE_TRUNC`.
+Cross-platform startup scripts are provided at the repository root so you can set up and run PipeCraft in one step.
 
-## 15. Installation & Configuration
+- **macOS / Linux:**
+  ```bash
+  ./start.sh
+  ```
+- **Windows:**
+  ```bat
+  start.bat
+  ```
 
-**Prerequisites**: Python 3.13+, PostgreSQL 16+
+**What the startup scripts do:**
+1. Verify Python `3.13+` is available.
+2. Create `.venv` if it does not exist and activate it.
+3. Install dependencies from `requirements.txt` only when `requirements.txt` changes (tracked via `.venv/.requirements.sha256`).
+4. On first run (when `.env` is missing), copy `.env.example` to `.env`, print PostgreSQL setup instructions, and exit safely without launching the pipeline with incomplete credentials.
+5. Perform a read-only PostgreSQL connectivity check (`verify_connection()`).
+6. Execute `python -m src.main run` (any extra arguments such as `--mode full` are forwarded) and propagate the exit code.
 
+**Manual execution (without startup scripts):**
 ```bash
-git clone <your-repo-url>
-cd pipecraft
-
-python3.13 -m venv .venv
 source .venv/bin/activate
-
-python -m pip install -r requirements.txt
-cp .env.example .env
-# Edit .env with your local PostgreSQL username/password
-```
-
-## 16. Database Setup
-
-Create the development and isolated test databases, then apply the DDL and migration scripts:
-
-```bash
-psql -d postgres -c "CREATE DATABASE pipecraft;"
-psql -d postgres -c "CREATE DATABASE pipecraft_test;"
-
-psql -d pipecraft -f sql/ddl/01_create_schemas_and_tables.sql
-psql -d pipecraft -f sql/ddl/02_phase4_safe_migrations.sql
-
-psql -d pipecraft_test -f sql/ddl/01_create_schemas_and_tables.sql
-psql -d pipecraft_test -f sql/ddl/02_phase4_safe_migrations.sql
-```
-
-## 17. How to Execute the Pipeline
-
-Run the full ETL pipeline with a single command:
-
-```bash
-# Incremental mode (default, watermark-based)
 python -m src.main run --mode incremental
-
-# Full reload mode (re-processes all valid staged records into warehouse)
+# Or for a full warehouse reload:
 python -m src.main run --mode full
 ```
 
-To run analytical queries against the warehouse:
+---
+
+## 16. Running Tests
+
+Integration tests run strictly against `pipecraft_test` and enforce `assert_safe_test_database` in [tests/conftest.py](tests/conftest.py), which aborts if connected to any database other than `pipecraft_test`:
+
+```bash
+.venv/bin/pytest
+```
+
+All 23 tests (11 extractor unit tests, 5 transformer/quarantine unit tests, and 7 staging/warehouse/watermark/pipeline/CLI integration tests) run without requiring live API access or touching the `pipecraft` development database.
+
+---
+
+## 17. Sample Analytics
+
+Run any analytical query directly against `pipecraft`:
 
 ```bash
 psql -d pipecraft -f sql/analytics/01_sales_summary.sql
 ```
 
-## 18. How to Run Tests
-
-Integration tests execute strictly against `pipecraft_test` and include a safety guard (`assert_safe_test_database`) that aborts if connected to any other database:
-
-```bash
-pytest
+**`sql/analytics/01_sales_summary.sql`:**
+```sql
+SELECT
+    COUNT(DISTINCT fs.order_id) AS total_orders,
+    COUNT(*) AS total_order_items,
+    SUM(fs.quantity) AS total_units_sold,
+    ROUND(SUM(fs.quantity * fs.unit_price), 2) AS gross_revenue,
+    ROUND(SUM(fs.discount_amount), 2) AS total_discounts,
+    ROUND(SUM(fs.net_amount), 2) AS total_net_revenue,
+    ROUND(SUM(fs.net_amount) / NULLIF(COUNT(DISTINCT fs.order_id), 0), 2) AS avg_order_value
+FROM warehouse.fact_sales AS fs;
 ```
 
-## 19. Verified Execution Results
+**`sql/analytics/03_category_performance.sql`:**
+```sql
+SELECT
+    dp.category,
+    COUNT(DISTINCT dp.product_key) AS active_products,
+    COUNT(DISTINCT fs.order_id) AS total_orders,
+    SUM(fs.quantity) AS total_units_sold,
+    ROUND(SUM(fs.discount_amount), 2) AS total_discounts,
+    ROUND(SUM(fs.net_amount), 2) AS net_revenue,
+    ROUND(
+        100.0 * SUM(fs.net_amount) / NULLIF(SUM(SUM(fs.net_amount)) OVER (), 0),
+        2
+    ) AS revenue_share_pct
+FROM warehouse.fact_sales AS fs
+JOIN warehouse.dim_products AS dp
+    ON fs.product_key = dp.product_key
+GROUP BY
+    dp.category
+ORDER BY
+    net_revenue DESC;
+```
 
-Verified on local PostgreSQL 16.15 and Python 3.13.14:
+---
 
-- **Pytest Suite**: `23 passed in 1.08s` (`11` extractor unit tests, `5` transformer/quarantine unit tests, `7` staging/warehouse/watermark/pipeline/CLI integration tests).
-- **Run 1 (`incremental`)**: Extracted `279` (`194` products, `29` customers, `56` order items), quarantined `10` (`4` customers, `6` orders), loaded `194` `dim_products`, `25` `dim_customers`, and `50` `fact_sales` rows.
-- **Run 2 (`incremental` rerun)**: Boundary-tie filtering re-processed `4` rows (`1` product, `1` customer, `2` order items) idempotently; final warehouse counts remained `194` products, `25` customers, and `50` fact rows with zero duplicates.
-- **Analytical Output (`01_sales_summary.sql`)**: `20` orders, `50` order items, `156` units sold, `9846.80` gross revenue, `485.62` discounts, `9361.18` net revenue, `468.06` average order value.
+## 18. Results and Verification
 
-## 20. Known Limitations
+- **Extraction**: `194 / 194` products from DummyJSON (2 pages), `29` customer rows, `56` order item rows.
+- **Transformation & Quarantine**: `194` valid products (`0` rejected), `25` valid customers (`4` rejected), `50` valid order items (`6` rejected).
+- **Warehouse Counts (`pipecraft`)**: `194` `dim_products`, `25` `dim_customers`, `50` `fact_sales` across `20` multi-item orders.
+- **Idempotency Verification**: Re-running `python -m src.main run --mode incremental` re-processed `4` boundary-tie records (`1` product, `1` customer, `2` order items) via `ON CONFLICT DO UPDATE` with zero duplicate rows created.
+- **Analytical Totals**: `20` orders, `50` order items, `156` units sold, `9,846.80` gross revenue, `485.62` discounts, `9,361.18` net revenue, `468.06` average order value.
+- **Automated Tests**: `23 passed` via `pytest` against `pipecraft_test`.
 
-- **Timestamp-Based Incremental Watermarks**: Cannot detect hard deletes at the source and would skip late-arriving records whose `updated_at` is older than the current watermark.
-- **Synthetic Order/Customer Feeds**: Customer and order CSVs are deterministic synthetic datasets rather than live POS/CRM streams.
-- **Local Execution**: Designed for single-machine batch execution against local PostgreSQL; no cloud deployment or distributed orchestration is included.
+---
 
-## 21. Future Improvements
+## 19. Limitations and Future Enhancements
 
-- Add Slowly Changing Dimension (SCD Type 2) history tracking for product prices and customer segments.
-- Support soft-delete / tombstones or CDC log ingestion to handle source deletions.
-- Containerize PostgreSQL and the pipeline runner with Docker Compose for one-step portable setup.
-- Add CI (GitHub Actions) to run `pytest` against a PostgreSQL service container on every pull request.
+### Current Limitations
+- Customer and order datasets are synthetic CSVs generated deterministically (`seed=42`); product data comes from DummyJSON.
+- Runs locally against PostgreSQL 16 (no cloud deployment, Spark distributed processing, Airflow orchestration, or Kafka streaming).
+- Timestamp-based incremental watermarks do not detect hard deletes at the source and may miss late-arriving records with `updated_at` older than the current watermark.
+
+### Future Enhancements
+- Cloud object storage (AWS S3) for raw and curated layers, with AWS Glue / Apache Spark for large-scale processing.
+- Workflow orchestration with Apache Airflow and automated alerting / data observability.
+- Log-based Change Data Capture (CDC) for hard-delete tracking and late-arriving data handling.
+- Schema evolution handling and additional retail data sources (inventory, returns, shipping).
+
+---
+
+## 20. Conclusion
+
+PipeCraft demonstrates core Data Engineering fundamentals in a clean, testable codebase: multi-source batch ingestion (REST API + CSV), raw data preservation, Pandas/NumPy cleaning and multi-reason quarantine, relational star-schema modeling in PostgreSQL, idempotent upserts, watermark-based incremental loading, transactional rollback safety, analytical SQL, and automated Pytest verification.
