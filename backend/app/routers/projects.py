@@ -61,6 +61,13 @@ def create_project(
         name=payload.name,
         description=payload.description,
     )
+    repo.record_audit_log(
+        current_user.workspace_id,
+        current_user.user_id,
+        "project.created",
+        "project",
+        str(project.project_id),
+    )
     return _to_project_response(project, repo)
 
 
@@ -75,9 +82,17 @@ def get_project(
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(
     project: ProjectRecord = Depends(require_project_access),
+    current_user: UserRecord = Depends(get_current_user),
     repo: PlatformRepository = Depends(get_platform_repo),
 ) -> None:
     repo.soft_delete_project(project.workspace_id, project.project_id)
+    repo.record_audit_log(
+        current_user.workspace_id,
+        current_user.user_id,
+        "project.deleted",
+        "project",
+        str(project.project_id),
+    )
     return None
 
 

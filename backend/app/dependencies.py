@@ -13,11 +13,13 @@ from backend.app.repositories.platform_repo import (
     InMemoryPlatformRepository,
     PlatformRepository,
     ProjectRecord,
+    SqlAlchemyPlatformRepository,
     UserRecord,
 )
 from backend.app.services.auth_service import decode_access_token
 from backend.app.storage.base import S3StorageBackend, StorageBackend
 from backend.app.storage.local import LocalStorageBackend
+from src.db.connection import get_engine
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -25,6 +27,11 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 @lru_cache(maxsize=1)
 def _singleton_memory_repo() -> InMemoryPlatformRepository:
     return InMemoryPlatformRepository()
+
+
+@lru_cache(maxsize=1)
+def _singleton_postgres_repo() -> SqlAlchemyPlatformRepository:
+    return SqlAlchemyPlatformRepository(get_engine(use_test_db=False))
 
 
 def get_settings_dep() -> BackendSettings:
@@ -36,9 +43,11 @@ def get_platform_repo(
 ) -> PlatformRepository:
     if settings.platform_persistence == "memory":
         return _singleton_memory_repo()
+    if settings.platform_persistence == "postgres":
+        return _singleton_postgres_repo()
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="PostgreSQL platform repository requires Phase 2B migration.",
+        detail=f"Unsupported PLATFORM_PERSISTENCE mode: {settings.platform_persistence}",
     )
 
 

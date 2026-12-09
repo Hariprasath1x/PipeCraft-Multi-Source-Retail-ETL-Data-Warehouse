@@ -154,6 +154,7 @@ async def upload_local_dataset_file(
 def confirm_dataset_upload(
     payload: ConfirmUploadRequest,
     project: ProjectRecord = Depends(require_project_access),
+    current_user: UserRecord = Depends(get_current_user),
     repo: PlatformRepository = Depends(get_platform_repo),
     storage: StorageBackend = Depends(get_storage_backend),
 ) -> DatasetResponse:
@@ -194,6 +195,13 @@ def confirm_dataset_upload(
             sample_records=inspection.sample_records,
             suggested_mapping=inspection.suggested_mapping,
         )
+    )
+    repo.record_audit_log(
+        project.workspace_id,
+        current_user.user_id,
+        "dataset.confirmed",
+        "dataset",
+        str(dataset.dataset_id),
     )
     return _to_dataset_response(dataset)
 
@@ -255,6 +263,13 @@ def save_dataset_mapping(
     new_status = "mapped" if not missing_required else "uploaded"
     repo.update_dataset_mapping(
         current_user.workspace_id, dataset_id, payload.mapping, new_status
+    )
+    repo.record_audit_log(
+        current_user.workspace_id,
+        current_user.user_id,
+        "dataset.mapped",
+        "dataset",
+        str(dataset_id),
     )
     return ColumnMappingResponse(
         dataset_id=dataset_id,

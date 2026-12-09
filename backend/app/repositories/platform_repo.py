@@ -114,6 +114,15 @@ class PlatformRepository(Protocol):
         status: DatasetStatus,
     ) -> DatasetRecord | None: ...
 
+    def record_audit_log(
+        self,
+        workspace_id: int,
+        user_id: int | None,
+        action: str,
+        resource_type: str,
+        resource_id: str | None = None,
+    ) -> None: ...
+
 
 class InMemoryPlatformRepository:
     """Thread-safe in-memory repository used before Phase 2B platform.* DDL migration."""
@@ -128,6 +137,7 @@ class InMemoryPlatformRepository:
         self._projects: dict[int, ProjectRecord] = {}
         self._pending_uploads: dict[str, PendingUploadRecord] = {}
         self._datasets: dict[int, DatasetRecord] = {}
+        self._audit_logs: list[dict[str, Any]] = []
 
     def create_user_and_workspace(
         self,
@@ -273,15 +283,30 @@ class InMemoryPlatformRepository:
             ds.status = status
             return ds
 
+    def record_audit_log(
+        self,
+        workspace_id: int,
+        user_id: int | None,
+        action: str,
+        resource_type: str,
+        resource_id: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._audit_logs.append(
+                {
+                    "workspace_id": workspace_id,
+                    "user_id": user_id,
+                    "action": action,
+                    "resource_type": resource_type,
+                    "resource_id": resource_id,
+                    "created_at": datetime.now(timezone.utc),
+                }
+            )
 
-class SqlAlchemyPlatformRepository:
-    """Placeholder for Phase 2B PostgreSQL-backed repository targeting `platform.*`."""
 
-    def __init__(self) -> None:
-        raise NotImplementedError(
-            "SqlAlchemyPlatformRepository requires Phase 2B migration "
-            "03_platform_and_workspace_isolation.sql (platform.* schema)."
-        )
+from backend.app.repositories.sqlalchemy_platform_repo import (  # noqa: E402, F401
+    SqlAlchemyPlatformRepository,
+)
 
 
 def empty_project_last_run() -> tuple[JobStatus | None, datetime | None]:

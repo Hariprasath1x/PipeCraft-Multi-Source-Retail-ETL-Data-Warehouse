@@ -54,6 +54,9 @@ def register(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     token = create_access_token(user.user_id, user.workspace_id, user.email, settings)
+    repo.record_audit_log(
+        user.workspace_id, user.user_id, "user.registered", "user", str(user.user_id)
+    )
     return AuthResponse(access_token=token, user=_to_user_response(user))
 
 
@@ -71,6 +74,9 @@ def login(
         )
 
     token = create_access_token(user.user_id, user.workspace_id, user.email, settings)
+    repo.record_audit_log(
+        user.workspace_id, user.user_id, "user.logged_in", "user", str(user.user_id)
+    )
     return AuthResponse(access_token=token, user=_to_user_response(user))
 
 

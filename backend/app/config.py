@@ -43,6 +43,12 @@ class BackendSettings:
         )
         max_mb = int(os.getenv("MAX_UPLOAD_SIZE_MB", "10"))
 
+        persistence = os.getenv("PLATFORM_PERSISTENCE", "memory").lower()
+        if persistence not in {"memory", "postgres"}:
+            raise ValueError(
+                f"Invalid PLATFORM_PERSISTENCE='{persistence}'. Expected 'memory' or 'postgres'."
+            )
+
         return cls(
             jwt_secret_key=secret,
             jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
@@ -52,7 +58,7 @@ class BackendSettings:
             local_storage_dir=PROJECT_ROOT
             / os.getenv("LOCAL_STORAGE_DIR", "data/uploads"),
             max_upload_size_bytes=max_mb * 1024 * 1024,
-            platform_persistence=os.getenv("PLATFORM_PERSISTENCE", "memory").lower(),
+            platform_persistence=persistence,
         )
 
 

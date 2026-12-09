@@ -2,22 +2,33 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.app.config import get_backend_settings
+from backend.app.config import BackendSettings, get_backend_settings
+from backend.app.dependencies import _singleton_postgres_repo
 from backend.app.routers import auth, datasets, health, projects
 
 
-def create_app() -> FastAPI:
+def create_app(settings_override: BackendSettings | None = None) -> FastAPI:
     """Create and configure the PipeCraft 2.0 FastAPI application."""
-    settings = get_backend_settings()
+    settings = settings_override or get_backend_settings()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # Validate PostgreSQL connectivity & schema readiness on startup (read-only; never auto-creates tables)
+        if settings.platform_persistence == "postgres":
+            _singleton_postgres_repo().verify_schema_ready()
+        yield
 
     app = FastAPI(
         title="PipeCraft 2.0 API",
         version="2.0.0",
         description="Cloud-Based Retail Data Ingestion & ETL Platform API",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
