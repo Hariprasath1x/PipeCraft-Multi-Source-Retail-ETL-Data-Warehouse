@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -24,25 +22,81 @@ def assert_safe_test_database(conn: Connection) -> None:
         )
 
 
-def reset_test_database(conn: Connection) -> None:
-    """Truncate all staging, warehouse, and metadata tables in pipecraft_test."""
-    assert_safe_test_database(conn)
-    conn.execute(
-        text(
-            """
-            TRUNCATE TABLE
-                warehouse.fact_sales,
-                warehouse.dim_customers,
-                warehouse.dim_products,
-                staging.stg_orders,
-                staging.stg_customers,
-                staging.stg_products,
-                metadata.etl_pipeline_runs,
-                metadata.etl_watermarks
-            RESTART IDENTITY CASCADE;
-            """
-        )
+def is_platform_migrated(conn: Connection) -> bool:
+    """Return True if 03_platform_and_workspace_isolation.sql has been applied."""
+    return (
+        conn.execute(text("SELECT to_regclass('platform.projects') IS NOT NULL;")).scalar_one()
+        is True
     )
+
+
+def reset_test_database(conn: Connection) -> None:
+    """Truncate test tables in pipecraft_test and re-seed CLI default (1, 1) if migrated."""
+    assert_safe_test_database(conn)
+    migrated = is_platform_migrated(conn)
+
+    if migrated:
+        conn.execute(
+            text(
+                """
+                TRUNCATE TABLE
+                    platform.project_execution_locks,
+                    platform.etl_jobs,
+                    platform.audit_logs,
+                    platform.datasets,
+                    platform.pending_uploads,
+                    warehouse.fact_sales,
+                    warehouse.dim_customers,
+                    warehouse.dim_products,
+                    staging.stg_orders,
+                    staging.stg_customers,
+                    staging.stg_products,
+                    metadata.etl_pipeline_runs,
+                    metadata.etl_watermarks,
+                    platform.projects,
+                    platform.workspaces,
+                    platform.users
+                RESTART IDENTITY CASCADE;
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO platform.workspaces (workspace_id, name, owner_user_id, is_cli_default)
+                VALUES (1, 'Local CLI Default Workspace', NULL, TRUE);
+
+                INSERT INTO platform.projects (project_id, workspace_id, name, description)
+                VALUES (1, 1, 'Local CLI Default Project', 'Default project for PipeCraft CLI executions');
+
+                SELECT setval(
+                    pg_get_serial_sequence('platform.workspaces', 'workspace_id'),
+                    COALESCE((SELECT MAX(workspace_id) FROM platform.workspaces), 1)
+                );
+                SELECT setval(
+                    pg_get_serial_sequence('platform.projects', 'project_id'),
+                    COALESCE((SELECT MAX(project_id) FROM platform.projects), 1)
+                );
+                """
+            )
+        )
+    else:
+        conn.execute(
+            text(
+                """
+                TRUNCATE TABLE
+                    warehouse.fact_sales,
+                    warehouse.dim_customers,
+                    warehouse.dim_products,
+                    staging.stg_orders,
+                    staging.stg_customers,
+                    staging.stg_products,
+                    metadata.etl_pipeline_runs,
+                    metadata.etl_watermarks
+                RESTART IDENTITY CASCADE;
+                """
+            )
+        )
 
 
 @pytest.fixture()

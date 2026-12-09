@@ -301,7 +301,7 @@ def test_pipeline_end_to_end_and_failure_rollback(
         snapshot_path=tmp_path / "raw" / "products_fake.json",
         total_reported=1,
     )
-    monkeypatch.setattr("src.pipeline.extract_products", lambda settings=None: fake_api_result)
+    monkeypatch.setattr("src.services.etl_service.extract_products", lambda settings=None: fake_api_result)
 
     # Run 1: succeeds
     summary1 = run_pipeline(
@@ -318,7 +318,7 @@ def test_pipeline_end_to_end_and_failure_rollback(
     def _boom(*_args, **_kwargs):
         raise RuntimeError("Simulated warehouse failure")
 
-    monkeypatch.setattr("src.pipeline.load_warehouse", _boom)
+    monkeypatch.setattr("src.services.etl_service.load_warehouse", _boom)
     with pytest.raises(RuntimeError, match="Simulated warehouse failure"):
         run_pipeline(
             mode="incremental",
