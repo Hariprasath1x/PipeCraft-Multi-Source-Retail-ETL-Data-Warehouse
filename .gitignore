@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Runtime data & logs (keep sample data tracked)
+data/raw/
+data/rejected/
+logs/
+*.log
+
+# OS & IDE files
+.DS_Store
+.vscode/
+.idea/

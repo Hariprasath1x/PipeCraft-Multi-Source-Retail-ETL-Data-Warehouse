@@ -1,0 +1,30 @@
+customer_id,full_name,email,city,country,segment,signup_date,updated_at
+CUST-0001,Aarav Sharma,aarav.sharma@example.com,Bengaluru,India,Retail,2024-12-07,2024-12-07T09:00:00+00:00
+CUST-0002,Priya Patel,  PRIYA.patel@Example.COM  , mumbai ,India,Premium,2024-03-12,2024-03-12T09:00:00+00:00
+CUST-0003,Rohan Reddy,rohan.reddy@example.com,Hyderabad,India,Corporate,2024-01-27,2024-01-27T09:00:00+00:00
+CUST-0004,Ananya Nair,ananya.nair@example.com,Pune,India,Retail,2025-01-28,2025-01-28T09:00:00+00:00
+CUST-0005,Vikram Verma,vikram.verma@example.com,Chennai,India,Premium,2024-06-03,2024-06-03T09:00:00+00:00
+CUST-0006,Meera Iyer,meera.iyer@example.com,Delhi,India,Corporate,2024-05-19,2024-05-19T09:00:00+00:00
+CUST-0007,Karthik Gupta,karthik.gupta@example.com,Bengaluru,India,Retail,2024-05-08,2024-05-08T09:00:00+00:00
+CUST-0008,Divya Mehta,divya.mehta@example.com,Mumbai,India,Premium,2024-03-26,2024-03-26T09:00:00+00:00
+CUST-0009,Siddharth Rao,siddharth.rao@example.com,Hyderabad,India,Corporate,2025-01-26,2025-01-26T09:00:00+00:00
+CUST-0010,Neha Joshi,neha.joshi@example.com,Pune,India,Retail,2024-03-07,2024-03-07T09:00:00+00:00
+CUST-0011,Arjun Kulkarni,arjun.kulkarni@example.com,Chennai,India,Premium,2024-12-26,2024-12-26T09:00:00+00:00
+CUST-0012,Kavya Menon,kavya.menon@example.com,Delhi,India,Corporate,2025-01-28,2025-01-28T09:00:00+00:00
+CUST-0013,Nikhil Bhat,nikhil.bhat@example.com,Bengaluru,India,Retail,2025-04-15,2025-04-15T09:00:00+00:00
+CUST-0014,Pooja Desai,pooja.desai@example.com,Mumbai,India,Premium,2024-10-20,2024-10-20T09:00:00+00:00
+CUST-0015,Rahul Kapoor,rahul.kapoor@example.com,Hyderabad,India,Corporate,2024-02-28,2024-02-28T09:00:00+00:00
+CUST-0016,Sneha Malhotra,sneha.malhotra@example.com,Pune,India,Retail,2024-11-12,2024-11-12T09:00:00+00:00
+CUST-0017,Aditya Singhal,aditya.singhal@example.com,Chennai,India,Premium,2024-08-18,2024-08-18T09:00:00+00:00
+CUST-0018,Ishita Chopra,ishita.chopra@example.com,Delhi,India,Corporate,2024-01-31,2024-01-31T09:00:00+00:00
+CUST-0019,Varun Bansal,varun.bansal@example.com,Bengaluru,India,Retail,2024-01-30,2024-01-30T09:00:00+00:00
+CUST-0020,Riya Agarwal,riya.agarwal@example.com,Mumbai,India,Premium,2024-03-02,2024-03-02T09:00:00+00:00
+CUST-0021,Manish Pillai,manish.pillai@example.com,Hyderabad,India,Corporate,2024-05-05,2024-05-05T09:00:00+00:00
+CUST-0022,Tanvi Kaur,tanvi.kaur@example.com,Pune,India,Retail,2024-05-13,2024-05-13T09:00:00+00:00
+CUST-0023,Suresh Das,suresh.das@example.com,Chennai,India,Premium,2024-09-29,2024-09-29T09:00:00+00:00
+CUST-0024,Shreya Bose,shreya.bose@example.com,Delhi,India,Corporate,2024-11-18,2024-11-18T09:00:00+00:00
+CUST-0025,Deepak Saxena,deepak.saxena@example.com,Bengaluru,India,Retail,2024-01-28,2024-01-28T09:00:00+00:00
+CUST-0003,Rohan Reddy,rohan.reddy@example.com,Hyderabad,India,Corporate,2024-01-27,2024-01-27T09:00:00+00:00
+,Missing ID User,missing.id@example.com,Bengaluru,India,Retail,2025-02-10,2025-02-10T09:00:00+00:00
+CUST-9001,No Email Customer,,Mumbai,India,Retail,2025-03-01,2025-03-01T09:00:00+00:00
+CUST-9002,Bad Date Customer,bad.date@example.com,Pune,India,Premium,2025-99-99,2025-03-05T09:00:00+00:00
