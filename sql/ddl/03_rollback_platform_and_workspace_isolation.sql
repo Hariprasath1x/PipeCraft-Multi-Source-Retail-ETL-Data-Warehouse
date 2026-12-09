@@ -10,12 +10,25 @@ BEGIN
         RAISE EXCEPTION 'ROLLBACK ABORTED: platform.users is non-empty. Restore from pg_dump backup instead.';
     END IF;
 
-    IF (SELECT COUNT(*) FROM platform.workspaces WHERE NOT (workspace_id = 1 AND is_cli_default = TRUE)) > 0 THEN
-        RAISE EXCEPTION 'ROLLBACK ABORTED: Non-default workspaces exist. Restore from pg_dump backup instead.';
+    IF (SELECT COUNT(*) FROM platform.workspaces) <> 1
+       OR (
+           SELECT COUNT(*) FROM platform.workspaces
+           WHERE workspace_id = 1
+             AND is_cli_default = TRUE
+             AND name = 'Local CLI Default Workspace'
+       ) <> 1 THEN
+        RAISE EXCEPTION 'ROLLBACK ABORTED: Expected exactly one CLI default workspace (workspace_id=1). Restore from pg_dump backup instead.';
     END IF;
 
-    IF (SELECT COUNT(*) FROM platform.projects WHERE NOT (project_id = 1 AND workspace_id = 1)) > 0 THEN
-        RAISE EXCEPTION 'ROLLBACK ABORTED: Non-default projects exist. Restore from pg_dump backup instead.';
+    IF (SELECT COUNT(*) FROM platform.projects) <> 1
+       OR (
+           SELECT COUNT(*) FROM platform.projects
+           WHERE project_id = 1
+             AND workspace_id = 1
+             AND name = 'Local CLI Default Project'
+             AND deleted_at IS NULL
+       ) <> 1 THEN
+        RAISE EXCEPTION 'ROLLBACK ABORTED: Expected exactly one CLI default project (project_id=1, workspace_id=1). Restore from pg_dump backup instead.';
     END IF;
 
     IF (SELECT COUNT(*) FROM platform.datasets) > 0 THEN

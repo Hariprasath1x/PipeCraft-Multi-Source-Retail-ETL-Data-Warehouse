@@ -22,10 +22,11 @@
 ## 2. Migration Preconditions & Assumptions
 
 ### Preconditions Enforced in `03_platform_and_workspace_isolation.sql`
-- **Conflict-Free CLI Seeding**: Aborts if `workspace_id = 1` already exists with `is_cli_default = FALSE`, or `project_id = 1` exists with `workspace_id <> 1`.
+- **Strict CLI Default Seed Validation**: Checks whether `workspace_id = 1` or `project_id = 1` already exist. If present, validates that they match `'Local CLI Default Workspace'` (`owner_user_id IS NULL, is_cli_default = TRUE`) and `'Local CLI Default Project'` (`workspace_id = 1, deleted_at IS NULL`), aborting with `RAISE EXCEPTION` if unexpected records exist rather than masking them with `ON CONFLICT DO NOTHING`.
+- **Job-to-Run Lifecycle Constraint**: `chk_etl_jobs_queued_run` enforces `((status = 'queued' AND run_id IS NULL) OR (status <> 'queued' AND run_id IS NOT NULL))`, guaranteeing every non-queued job references a valid `metadata.etl_pipeline_runs` row in the same `(workspace_id, project_id)`.
 - **Existing Data Preservation**: `ADD COLUMN ... NOT NULL DEFAULT 1` backfills all existing CLI rows in `staging.*`, `warehouse.*`, and `metadata.*` atomically without data loss.
 - **Sequence Sync**: `setval(pg_get_serial_sequence(...), MAX(...))` advances `platform.workspaces_workspace_id_seq` and `platform.projects_project_id_seq` to `>= 1` so subsequent web registrations start at ID `2`.
-- **Nullable FK Isolation**: Every project-owned table carries a dedicated `NOT NULL` FK on `(workspace_id, project_id)` to `platform.projects(workspace_id, project_id)`. Nullable `etl_jobs.run_id` cannot bypass project ownership under PostgreSQL `MATCH SIMPLE`.
+- **Composite FK Null Handling**: Verified via `\d warehouse.fact_sales` on live `pipecraft` that `product_key` and `customer_key` are already `NOT NULL`. Both `fk_fact_sales_ws_proj_product` and `fk_fact_sales_ws_proj_customer` also specify `MATCH FULL` explicitly alongside `NOT NULL` `(workspace_id, project_id)` to prevent any future `MATCH SIMPLE` bypass. Every project-owned table also retains a dedicated `NOT NULL` FK on `(workspace_id, project_id)` to `platform.projects`.
 
 ### Verified vs. Unverified Assumptions
 - **Verified against live `pipecraft`**: Existing constraint names (`etl_watermarks_pkey`, `dim_products_product_id_key`, `dim_customers_customer_id_key`, `uq_fact_sales_order_item`, `fact_sales_product_key_fkey`, `fact_sales_customer_key_fkey`) were verified via `pg_constraint`.
@@ -61,7 +62,7 @@ Running `03_platform_and_workspace_isolation.sql` **without** updating the Pytho
 
 - **Hardened `03_rollback_platform_and_workspace_isolation.sql`**:
   - Explicitly verifies `platform.users`, `platform.datasets`, `platform.pending_uploads`, `platform.etl_jobs`, `platform.audit_logs`, and `platform.project_execution_locks` are all **empty**.
-  - Verifies `platform.workspaces` contains only `(workspace_id=1, is_cli_default=TRUE)` and `platform.projects` contains only `(project_id=1, workspace_id=1)`.
+  - Requires **exactly one** workspace (`workspace_id = 1, is_cli_default = TRUE, name = 'Local CLI Default Workspace'`) and **exactly one** project (`project_id = 1, workspace_id = 1, name = 'Local CLI Default Project', deleted_at IS NULL`), aborting if either is missing or inconsistent.
   - Verifies no `staging.*`, `warehouse.*`, or `metadata.*` rows exist with `workspace_id <> 1 OR project_id <> 1`.
   - Drops each `platform.*` table explicitly in reverse dependency order and uses **`DROP SCHEMA IF EXISTS platform RESTRICT;`** (never `CASCADE`).
 - **Backup Restore (when multi-tenant data exists)**:

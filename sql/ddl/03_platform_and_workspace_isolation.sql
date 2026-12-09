@@ -38,29 +38,42 @@ CREATE TABLE IF NOT EXISTS platform.projects (
 
 -- Precondition check & safe seed for default CLI workspace & project (1, 1)
 DO $$
+DECLARE
+    ws_exists BOOLEAN;
+    proj_exists BOOLEAN;
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM platform.workspaces
-        WHERE workspace_id = 1 AND is_cli_default = FALSE
-    ) THEN
-        RAISE EXCEPTION 'MIGRATION ABORTED: platform.workspaces already contains workspace_id=1 with is_cli_default=FALSE.';
+    SELECT EXISTS (SELECT 1 FROM platform.workspaces WHERE workspace_id = 1) INTO ws_exists;
+    IF ws_exists THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM platform.workspaces
+            WHERE workspace_id = 1
+              AND name = 'Local CLI Default Workspace'
+              AND owner_user_id IS NULL
+              AND is_cli_default = TRUE
+        ) THEN
+            RAISE EXCEPTION 'MIGRATION ABORTED: Existing workspace_id=1 does not match the expected CLI default workspace.';
+        END IF;
+    ELSE
+        INSERT INTO platform.workspaces (workspace_id, name, owner_user_id, is_cli_default)
+        VALUES (1, 'Local CLI Default Workspace', NULL, TRUE);
     END IF;
 
-    IF EXISTS (
-        SELECT 1 FROM platform.projects
-        WHERE project_id = 1 AND workspace_id <> 1
-    ) THEN
-        RAISE EXCEPTION 'MIGRATION ABORTED: platform.projects already contains project_id=1 under workspace_id <> 1.';
+    SELECT EXISTS (SELECT 1 FROM platform.projects WHERE project_id = 1) INTO proj_exists;
+    IF proj_exists THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM platform.projects
+            WHERE project_id = 1
+              AND workspace_id = 1
+              AND name = 'Local CLI Default Project'
+              AND deleted_at IS NULL
+        ) THEN
+            RAISE EXCEPTION 'MIGRATION ABORTED: Existing project_id=1 does not match the expected CLI default project.';
+        END IF;
+    ELSE
+        INSERT INTO platform.projects (project_id, workspace_id, name, description)
+        VALUES (1, 1, 'Local CLI Default Project', 'Default project for PipeCraft CLI executions');
     END IF;
 END $$;
-
-INSERT INTO platform.workspaces (workspace_id, name, owner_user_id, is_cli_default)
-VALUES (1, 'Local CLI Default Workspace', NULL, TRUE)
-ON CONFLICT (workspace_id) DO NOTHING;
-
-INSERT INTO platform.projects (project_id, workspace_id, name, description)
-VALUES (1, 1, 'Local CLI Default Project', 'Default project for PipeCraft CLI executions')
-ON CONFLICT (project_id) DO NOTHING;
 
 SELECT setval(
     pg_get_serial_sequence('platform.workspaces', 'workspace_id'),
@@ -177,8 +190,8 @@ CREATE TABLE IF NOT EXISTS platform.etl_jobs (
     CONSTRAINT fk_etl_jobs_run_same_project
         FOREIGN KEY (workspace_id, project_id, run_id)
         REFERENCES metadata.etl_pipeline_runs (workspace_id, project_id, run_id),
-    CONSTRAINT chk_etl_jobs_queued_run_null
-        CHECK ((status = 'queued' AND run_id IS NULL) OR (status <> 'queued'))
+    CONSTRAINT chk_etl_jobs_queued_run
+        CHECK ((status = 'queued' AND run_id IS NULL) OR (status <> 'queued' AND run_id IS NOT NULL))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_etl_jobs_one_active_per_project
@@ -280,10 +293,12 @@ ALTER TABLE warehouse.fact_sales
         UNIQUE (workspace_id, project_id, order_id, order_item_id),
     ADD CONSTRAINT fk_fact_sales_ws_proj_product
         FOREIGN KEY (workspace_id, project_id, product_key)
-        REFERENCES warehouse.dim_products (workspace_id, project_id, product_key),
+        REFERENCES warehouse.dim_products (workspace_id, project_id, product_key)
+        MATCH FULL,
     ADD CONSTRAINT fk_fact_sales_ws_proj_customer
         FOREIGN KEY (workspace_id, project_id, customer_key)
-        REFERENCES warehouse.dim_customers (workspace_id, project_id, customer_key);
+        REFERENCES warehouse.dim_customers (workspace_id, project_id, customer_key)
+        MATCH FULL;
 
 CREATE INDEX IF NOT EXISTS idx_fact_sales_ws_proj_date
     ON warehouse.fact_sales (workspace_id, project_id, order_date);
