@@ -7,6 +7,7 @@ import pandas as pd
 from src.transform.validators import (
     TransformResult,
     ValidationAccumulator,
+    build_rejected_dataframe,
     clean_string_series,
     find_duplicate_mask,
     is_non_empty_string,
@@ -113,10 +114,7 @@ def transform_customers(df: pd.DataFrame) -> TransformResult:
     failed_mask = acc.has_failures()
     cleaned_df = work_df.loc[~failed_mask, CLEAN_CUSTOMER_COLUMNS].copy().reset_index(drop=True)
 
-    rejected_df = raw_df.loc[failed_mask].copy()
-    if not rejected_df.empty:
-        rejected_df["rejection_reasons"] = acc.reason_series().loc[failed_mask]
-        rejected_df = rejected_df.reset_index(drop=True)
+    rejected_df = build_rejected_dataframe(raw_df, failed_mask, acc)
 
     return TransformResult(
         source_name="customers",

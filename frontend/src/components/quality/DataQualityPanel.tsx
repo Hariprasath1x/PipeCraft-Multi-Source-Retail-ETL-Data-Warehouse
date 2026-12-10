@@ -173,6 +173,7 @@ export function DataQualityPanel({ projectId }: { projectId: number }) {
   }
 
   const rejectedPage = rejectedQuery.data
+  const acceptedRecords = activeRun.sources.reduce((sum, src) => sum + src.valid_count, 0)
 
   return (
     <div className="space-y-5">
@@ -206,24 +207,30 @@ export function DataQualityPanel({ projectId }: { projectId: number }) {
       </div>
 
       {/* Run Summary Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard
-          label="Extracted"
+          label="Extracted Records"
           value={activeRun.records_extracted}
           icon={ShieldCheck}
           tone="info"
         />
         <StatCard
-          label="Loaded / Accepted"
-          value={activeRun.records_loaded}
+          label="Accepted Records"
+          value={acceptedRecords}
           icon={CheckCircle2}
           tone="success"
         />
         <StatCard
-          label="Rejected"
+          label="Rejected Records"
           value={activeRun.records_rejected}
           icon={ShieldAlert}
           tone={activeRun.records_rejected > 0 ? 'danger' : 'neutral'}
+        />
+        <StatCard
+          label="Warehouse Rows Upserted"
+          value={activeRun.records_loaded}
+          icon={Database}
+          tone="neutral"
         />
         <StatCard
           label="Run Status"

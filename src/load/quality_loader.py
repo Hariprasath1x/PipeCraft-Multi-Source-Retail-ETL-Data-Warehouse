@@ -80,6 +80,8 @@ def upload_quarantine_artifacts(
             keys[result.source_name] = None
             continue
         out_df = result.rejected_df.copy()
+        if "source_row_number" in out_df.columns and "row_number" not in out_df.columns:
+            out_df = out_df.rename(columns={"source_row_number": "row_number"})
         out_df["source_name"] = result.source_name
         out_df["pipeline_run_id"] = run_code
         csv_bytes = out_df.to_csv(index=False).encode("utf-8")
@@ -126,12 +128,14 @@ def persist_run_quality(
         if not result.rejected_df.empty:
             records = result.rejected_df.to_dict(orient="records")
             for idx, rec in enumerate(records, start=1):
+                row_num_raw = rec.get("source_row_number")
+                row_num = int(row_num_raw) if row_num_raw is not None else idx
                 reasons_raw = str(rec.get("rejection_reasons") or "")
                 reasons = [r.strip() for r in reasons_raw.split(";") if r.strip()]
                 raw_payload = {
                     str(k): _json_safe_value(v)
                     for k, v in rec.items()
-                    if k != "rejection_reasons"
+                    if k not in ("rejection_reasons", "source_row_number")
                 }
                 rejected_rows.append(
                     {
@@ -139,7 +143,7 @@ def persist_run_quality(
                         "project_id": project_id,
                         "run_id": run_id,
                         "source_name": result.source_name,
-                        "row_number": idx,
+                        "row_number": row_num,
                         "raw_record_json": raw_payload,
                         "rejection_reasons_json": reasons,
                     }

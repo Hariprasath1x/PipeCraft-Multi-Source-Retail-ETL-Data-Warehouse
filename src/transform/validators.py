@@ -119,3 +119,18 @@ def find_duplicate_mask(
     duplicated = eligible.duplicated(subset=subset, keep="first")
     dup_mask.loc[duplicated.index] = duplicated
     return dup_mask
+
+
+def build_rejected_dataframe(
+    raw_df: pd.DataFrame,
+    failed_mask: pd.Series,
+    acc: ValidationAccumulator,
+) -> pd.DataFrame:
+    """Build rejected DataFrame preserving 1-based source data-record ordinals."""
+    source_row_numbers = pd.Series(range(1, len(raw_df) + 1), index=raw_df.index, dtype="int64")
+    rejected_df = raw_df.loc[failed_mask].copy()
+    if not rejected_df.empty:
+        rejected_df["source_row_number"] = source_row_numbers.loc[failed_mask].astype("int64")
+        rejected_df["rejection_reasons"] = acc.reason_series().loc[failed_mask]
+        rejected_df = rejected_df.reset_index(drop=True)
+    return rejected_df

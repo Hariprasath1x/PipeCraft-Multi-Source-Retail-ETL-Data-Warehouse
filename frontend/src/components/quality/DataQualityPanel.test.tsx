@@ -59,7 +59,7 @@ describe('DataQualityPanel', () => {
           started_at: '2026-01-05T12:00:00Z',
           finished_at: '2026-01-05T12:00:10Z',
           records_extracted: 30,
-          records_loaded: 28,
+          records_loaded: 15,
           records_rejected: 2,
           error_message: null,
           sources: [
@@ -72,6 +72,15 @@ describe('DataQualityPanel', () => {
               rejection_summary: { missing_email: 2 },
               has_artifact: true,
             },
+            {
+              source_name: 'orders',
+              input_count: 14,
+              valid_count: 14,
+              rejected_count: 0,
+              rejection_rate_pct: 0,
+              rejection_summary: {},
+              has_artifact: false,
+            },
           ],
         },
       ])
@@ -80,7 +89,7 @@ describe('DataQualityPanel', () => {
         {
           rejected_id: 1,
           source_name: 'customers',
-          row_number: 2,
+          row_number: 4,
           raw_record: { customer_id: '2', full_name: 'Bob' },
           rejection_reasons: ['missing_email'],
           created_at: '2026-01-05T12:00:09Z',
@@ -97,7 +106,43 @@ describe('DataQualityPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
     expect(await screen.findByText(/ETL Run Data Quality/i)).toBeInTheDocument()
+    expect(screen.getByText('Accepted Records')).toBeInTheDocument()
+    expect(screen.getByText('22')).toBeInTheDocument()
+    expect(screen.getByText('Warehouse Rows Upserted')).toBeInTheDocument()
+    expect(screen.getByText('15')).toBeInTheDocument()
+    expect(screen.queryByText('Loaded / Accepted')).not.toBeInTheDocument()
     expect(await screen.findByText(/Download Rejected CSV/i)).toBeInTheDocument()
+    expect(await screen.findByText(/#4/i)).toBeInTheDocument()
     expect(await screen.findByText(/Bob/i)).toBeInTheDocument()
+  })
+
+  it('handles historical zero-source run metrics safely', async () => {
+    vi.spyOn(qualityApi, 'listRuns').mockResolvedValue([
+      {
+        run_id: 2,
+        run_code: 'run_2',
+        run_mode: 'incremental',
+        status: 'success',
+        started_at: '2026-01-02T12:00:00Z',
+        finished_at: '2026-01-02T12:00:05Z',
+        records_extracted: 20,
+        records_loaded: 12,
+        records_rejected: 0,
+        error_message: null,
+        sources: [],
+      },
+    ])
+    vi.spyOn(qualityApi, 'listRejected').mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+      total_pages: 0,
+    })
+
+    renderPanel(10)
+    expect(await screen.findByText('Accepted Records')).toBeInTheDocument()
+    expect(screen.getByText('Warehouse Rows Upserted')).toBeInTheDocument()
+    expect(screen.getByText('12')).toBeInTheDocument()
   })
 })

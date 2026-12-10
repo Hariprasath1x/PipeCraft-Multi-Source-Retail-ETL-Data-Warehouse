@@ -428,3 +428,155 @@ def test_failed_etl_run_persists_partial_quality_and_idempotent_upsert(
             assert rej["total"] == 1
     finally:
         _cleanup_quality_workspaces(test_db_engine, created_ws_ids)
+
+
+def test_interleaved_source_row_numbers_preserved_across_all_sources(
+    test_db_engine, tmp_path: Path
+) -> None:
+    repo = SqlAlchemyPlatformRepository(test_db_engine)
+    storage_dir = tmp_path / "uploads"
+    storage = LocalStorageBackend(storage_dir)
+    settings = replace(
+        get_backend_settings(),
+        platform_persistence="postgres",
+        local_storage_dir=storage_dir,
+    )
+    app = create_app(settings_override=settings)
+    app.dependency_overrides[get_backend_settings] = lambda: settings
+    app.dependency_overrides[get_platform_repo] = lambda: repo
+    app.dependency_overrides[get_storage_backend] = lambda: storage
+
+    created_ws_ids: list[int] = []
+    try:
+        with TestClient(app) as client:
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "dq-test-rownum@example.com",
+                    "password": "Password123!",
+                    "full_name": "DQ RowNum",
+                    "workspace_name": "DQ RowNum WS",
+                },
+            )
+            created_ws_ids.append(reg.json()["user"]["workspace_id"])
+            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            proj_id = client.post(
+                "/api/v1/projects", headers=headers, json={"name": "RowNum Proj"}
+            ).json()["project_id"]
+
+            # Interleaved 1=valid, 2=rejected, 3=valid, 4=rejected across all 3 sources
+            products_csv = (
+                "product_id,title,unit_price,stock\n"
+                "101,Valid Prod 1,10.0,5\n"
+                "102,Bad Price Prod,-5.0,5\n"
+                "103,Valid Prod 3,20.0,8\n"
+                ",Missing ID Prod,15.0,3\n"
+            ).encode()
+            customers_csv = (
+                "customer_id,full_name,email,city,country,segment,signup_date\n"
+                "C1,Valid Cust 1,c1@example.com,Seattle,USA,Consumer,2026-01-01\n"
+                "C2,Bad Cust 2,,Seattle,USA,Consumer,2026-01-01\n"
+                "C3,Valid Cust 3,c3@example.com,Seattle,USA,Consumer,2026-01-02\n"
+                "C4,Bad Cust 4,c4@example.com,Seattle,USA,Consumer,invalid-date\n"
+            ).encode()
+            orders_csv = (
+                "order_id,order_item_id,customer_id,product_id,order_date,quantity,unit_price\n"
+                "O1,1,C1,101,2026-01-05,1,10.0\n"
+                "O2,1,C1,101,2026-01-05,-2,10.0\n"
+                "O3,1,C3,103,2026-01-06,2,20.0\n"
+                "O4,1,UNKNOWN,101,2026-01-06,1,10.0\n"
+            ).encode()
+
+            _upload_and_map_csv(
+                client,
+                headers,
+                proj_id,
+                "products",
+                "products.csv",
+                products_csv,
+                {"product_id": "product_id", "title": "title", "unit_price": "unit_price", "stock": "stock"},
+            )
+            _upload_and_map_csv(
+                client,
+                headers,
+                proj_id,
+                "customers",
+                "customers.csv",
+                customers_csv,
+                {
+                    "customer_id": "customer_id",
+                    "full_name": "full_name",
+                    "email": "email",
+                    "signup_date": "signup_date",
+                    "city": "city",
+                    "country": "country",
+                    "segment": "segment",
+                },
+            )
+            _upload_and_map_csv(
+                client,
+                headers,
+                proj_id,
+                "orders",
+                "orders.csv",
+                orders_csv,
+                {
+                    "order_id": "order_id",
+                    "order_item_id": "order_item_id",
+                    "customer_id": "customer_id",
+                    "product_id": "product_id",
+                    "order_date": "order_date",
+                    "quantity": "quantity",
+                    "unit_price": "unit_price",
+                },
+            )
+
+            assert (
+                client.post(
+                    f"/api/v1/projects/{proj_id}/jobs",
+                    headers=headers,
+                    json={"execution_mode": "full"},
+                ).status_code
+                == 201
+            )
+
+            etl_cfg = replace(
+                get_settings(),
+                raw_data_dir=tmp_path / "raw",
+                rejected_data_dir=tmp_path / "rejected",
+            )
+            worker = ETLWorker(
+                engine=test_db_engine,
+                config=WorkerConfig(use_test_db=True, local_storage_dir=storage_dir),
+                etl_settings=etl_cfg,
+            )
+            assert worker.run_once() is True
+
+            runs = client.get(f"/api/v1/projects/{proj_id}/quality/runs", headers=headers).json()
+            assert len(runs) == 1
+            run_id = runs[0]["run_id"]
+
+            import csv
+            import io
+
+            for source_name in ("products", "customers", "orders"):
+                rej = client.get(
+                    f"/api/v1/projects/{proj_id}/quality/runs/{run_id}/rejected?source_name={source_name}",
+                    headers=headers,
+                ).json()
+                assert rej["total"] == 2
+                assert [item["row_number"] for item in rej["items"]] == [2, 4]
+                for item in rej["items"]:
+                    assert "source_row_number" not in item["raw_record"]
+                    assert "rejection_reasons" not in item["raw_record"]
+
+                dl = client.get(
+                    f"/api/v1/projects/{proj_id}/quality/runs/{run_id}/download?source_name={source_name}",
+                    headers=headers,
+                )
+                assert dl.status_code == 200
+                rows = list(csv.DictReader(io.StringIO(dl.text)))
+                assert [int(r["row_number"]) for r in rows] == [2, 4]
+                assert "source_row_number" not in rows[0]
+    finally:
+        _cleanup_quality_workspaces(test_db_engine, created_ws_ids)

@@ -11,8 +11,13 @@
   - Persists per-source quality metrics (`input_count`, `valid_count`, `rejected_count`, `rejection_summary_json`, `quarantine_storage_key`) and rejected row payloads (`raw_record_json`, `rejection_reasons_json`, `row_number`) idempotently via `ON CONFLICT DO UPDATE`.
   - Enabled by `ETLExecutionRequest.persist_quality_details=True` (set by `backend/worker/runner.py`). CLI runs default to `False` so `pipecraft` (without migration `05`) remains 100% compatible.
   - Persists quality details inside TX 2 for successful runs **and** inside TX 3 for runs that fail after `run_transformations()`.
-- **Storage Abstraction (`StorageBackend`):**
-  - `upload_quarantine_artifacts()` stores non-empty `<source>_rejected.csv` files under `workspaces/{ws}/projects/{proj}/quarantine/{run_code}/{source}_rejected.csv` (never filesystem-specific absolute paths).
+- **Source Row Identity (`row_number`):**
+  - Transformers (`product_transformer.py`, `customer_transformer.py`, `order_transformer.py`) preserve the 1-based source data-record ordinal (`source_row_number`, excluding CSV header; same 1-based ordinal for API products) via `build_rejected_dataframe()` before resetting DataFrame indexes.
+  - `platform.etl_rejected_records.row_number`, the `/rejected` API response, downloaded quarantine CSVs (`row_number` column), and the Data Quality UI all use this identical 1-based source ordinal, while `raw_record_json` excludes internal tracking fields (`source_row_number`, `rejection_reasons`).
+- **Quarantine Artifact Upload & Recovery:**
+  - Non-empty quarantine CSV artifacts are uploaded via `StorageBackend` *before* PostgreSQL TX 2 (or failure TX 3) completes, and their storage keys (`quarantine_storage_key`) are persisted during TX 2 or TX 3.
+  - Because PostgreSQL and object storage do not share an atomic distributed transaction, an interrupted persistence transaction after `put_bytes()` can leave orphaned objects in storage.
+  - A future reconciliation/cleanup mechanism (comparing object-storage keys under `workspaces/.../quarantine/` against committed `platform.etl_run_source_quality.quarantine_storage_key` rows) is required before production S3 deployment.
 - **JSONB NaN Sanitization:**
   - `create_dataset()` in `SqlAlchemyPlatformRepository` sanitizes non-finite float values (`NaN`/`Infinity`) to `None` in `sample_records_json` so CSVs with missing values persist cleanly to PostgreSQL `JSONB`.
 
@@ -44,7 +49,7 @@ In `memory` mode, endpoints raise `QualityUnavailableError` -> HTTP `503` (`code
 
 - Created `frontend/src/components/quality/DataQualityPanel.tsx` and wired it into `frontend/src/pages/ProjectDetailPage.tsx` (`Data Quality` tab).
 - Added typed contracts in `frontend/src/types/api.ts` and `qualityApi` (including authenticated Blob CSV download) in `frontend/src/api/client.ts`.
-- Displays run selector, summary `StatCard`s, per-source quality cards with reason breakdowns and CSV download button, source filter, paginated rejected-record table, and loading/empty/`QUALITY_UNAVAILABLE`/retryable error states.
+- Displays run selector, summary `StatCard`s (`Extracted Records`, `Accepted Records` = sum of per-source `valid_count`, `Rejected Records`, `Warehouse Rows Upserted` = `records_loaded`, and `Run Status`), per-source quality cards with reason breakdowns and CSV download button, source filter, paginated rejected-record table, and loading/empty/`QUALITY_UNAVAILABLE`/retryable error states.
 
 ---
 

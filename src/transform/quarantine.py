@@ -40,6 +40,8 @@ def quarantine_records(
         )
 
     out_df = rejected_df.copy()
+    if "source_row_number" in out_df.columns and "row_number" not in out_df.columns:
+        out_df = out_df.rename(columns={"source_row_number": "row_number"})
     out_df["source_name"] = source_name
     out_df["pipeline_run_id"] = run_id
 
