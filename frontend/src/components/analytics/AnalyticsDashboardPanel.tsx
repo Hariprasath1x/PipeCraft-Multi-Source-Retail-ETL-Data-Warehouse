@@ -73,7 +73,7 @@ const SEGMENT_COLUMNS: DataTableColumn<CustomerSegmentItem>[] = [
     header: 'Customers / Orders',
     render: (r) => (
       <span className="text-xs text-slate-300">
-        {r.customer_count} customers · {r.total_orders} orders
+        {r.customers_with_orders} customers with orders · {r.total_orders} orders
       </span>
     ),
   },

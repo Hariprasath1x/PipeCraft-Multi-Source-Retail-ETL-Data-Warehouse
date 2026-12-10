@@ -326,6 +326,12 @@ def test_analytics_aggregations_isolation_and_date_filtering(test_db_engine) -> 
             assert body["top_products"][0]["product_id"] == 102
             assert round(sum(c["revenue_share_pct"] for c in body["category_performance"]), 1) == 100.0
             assert {s["segment"] for s in body["customer_segments"]} == {"Consumer", "Corporate"}
+            cats_all = {c["category"]: c for c in body["category_performance"]}
+            assert cats_all["Appliances"]["products_with_sales"] == 2
+            assert cats_all["Beverages"]["products_with_sales"] == 1
+            segs_all = {s["segment"]: s for s in body["customer_segments"]}
+            assert segs_all["Consumer"]["customers_with_orders"] == 1
+            assert segs_all["Corporate"]["customers_with_orders"] == 1
 
             # 2. Date & status filtering
             jan = client.get(
@@ -335,6 +341,11 @@ def test_analytics_aggregations_isolation_and_date_filtering(test_db_engine) -> 
             assert jan["kpis"]["total_orders"] == 1
             assert jan["kpis"]["total_order_items"] == 2
             assert jan["kpis"]["total_net_revenue"] == 1975.0
+            # Product 103 (Kettle, sold in Feb) & CUST-2 (Corporate, ordered in Feb) excluded in Jan
+            cats_jan = {c["category"]: c for c in jan["category_performance"]}
+            assert cats_jan["Appliances"]["products_with_sales"] == 1
+            assert [s["segment"] for s in jan["customer_segments"]] == ["Consumer"]
+            assert jan["customer_segments"][0]["customers_with_orders"] == 1
 
             # Invalid date range
             assert (

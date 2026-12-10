@@ -1241,7 +1241,7 @@ class SqlAlchemyPlatformRepository:
         cat_stmt = (
             select(
                 dp.c.category,
-                func.count(func.distinct(dp.c.product_key)).label("active_products"),
+                func.count(func.distinct(dp.c.product_key)).label("products_with_sales"),
                 distinct_orders.label("total_orders"),
                 units_expr.label("total_units_sold"),
                 discount_expr.label("total_discounts"),
@@ -1263,7 +1263,7 @@ class SqlAlchemyPlatformRepository:
         seg_stmt = (
             select(
                 segment_expr,
-                func.count(func.distinct(dc.c.customer_key)).label("customer_count"),
+                func.count(func.distinct(dc.c.customer_key)).label("customers_with_orders"),
                 distinct_orders.label("total_orders"),
                 units_expr.label("total_units_sold"),
                 net_rev_expr.label("net_revenue"),
@@ -1325,7 +1325,7 @@ class SqlAlchemyPlatformRepository:
         category_performance = [
             CategoryPerformanceItem(
                 category=str(r.category),
-                active_products=int(r.active_products),
+                products_with_sales=int(r.products_with_sales),
                 total_orders=int(r.total_orders),
                 total_units_sold=int(r.total_units_sold),
                 total_discounts=round(float(r.total_discounts), 2),
@@ -1344,7 +1344,7 @@ class SqlAlchemyPlatformRepository:
             customer_segments.append(
                 CustomerSegmentItem(
                     segment=str(r.segment),
-                    customer_count=int(r.customer_count),
+                    customers_with_orders=int(r.customers_with_orders),
                     total_orders=seg_orders,
                     total_units_sold=int(r.total_units_sold),
                     net_revenue=seg_rev,

@@ -39,7 +39,7 @@ class TopProductAnalytics(BaseModel):
 
 class CategoryPerformanceItem(BaseModel):
     category: str
-    active_products: int
+    products_with_sales: int
     total_orders: int
     total_units_sold: int
     total_discounts: float
@@ -49,7 +49,7 @@ class CategoryPerformanceItem(BaseModel):
 
 class CustomerSegmentItem(BaseModel):
     segment: str
-    customer_count: int
+    customers_with_orders: int
     total_orders: int
     total_units_sold: int
     net_revenue: float

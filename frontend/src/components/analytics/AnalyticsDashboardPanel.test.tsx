@@ -106,7 +106,7 @@ describe('AnalyticsDashboardPanel', () => {
         category_performance: [
           {
             category: 'Appliances',
-            active_products: 2,
+            products_with_sales: 2,
             total_orders: 2,
             total_units_sold: 2,
             total_discounts: 90,
@@ -117,7 +117,7 @@ describe('AnalyticsDashboardPanel', () => {
         customer_segments: [
           {
             segment: 'Consumer',
-            customer_count: 1,
+            customers_with_orders: 1,
             total_orders: 1,
             total_units_sold: 3,
             net_revenue: 1975,

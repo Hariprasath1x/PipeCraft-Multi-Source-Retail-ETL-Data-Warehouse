@@ -289,7 +289,7 @@ export interface TopProductAnalytics {
 
 export interface CategoryPerformanceItem {
   category: string
-  active_products: number
+  products_with_sales: number
   total_orders: number
   total_units_sold: number
   total_discounts: number
@@ -299,7 +299,7 @@ export interface CategoryPerformanceItem {
 
 export interface CustomerSegmentItem {
   segment: string
-  customer_count: number
+  customers_with_orders: number
   total_orders: number
   total_units_sold: number
   net_revenue: number

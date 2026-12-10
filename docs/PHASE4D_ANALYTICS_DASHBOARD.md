@@ -14,8 +14,8 @@
     - `kpis`: `total_orders`, `total_order_items`, `total_units_sold`, `gross_revenue`, `total_discounts`, `total_net_revenue`, `avg_order_value`.
     - `monthly_trend`: Monthly `sales_month`, `total_orders`, `total_order_items`, `total_units_sold`, `monthly_net_revenue`, `monthly_discounts`.
     - `top_products`: Top N products ordered by `net_revenue DESC, units_sold DESC, product_id ASC`.
-    - `category_performance`: Per-category revenue, discounts, orders, units, and `revenue_share_pct`.
-    - `customer_segments`: Per-segment customer count, orders, units, `net_revenue`, and `avg_order_value`.
+    - `category_performance`: Per-category `products_with_sales` (distinct products appearing in filtered sales), revenue, discounts, orders, units, and `revenue_share_pct`.
+    - `customer_segments`: Per-segment `customers_with_orders` (distinct customers appearing in filtered sales), orders, units, `net_revenue`, and `avg_order_value`.
   - Returns HTTP `503` (`code: "ANALYTICS_UNAVAILABLE"`) in `memory` mode.
 
 ---
