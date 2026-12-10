@@ -34,6 +34,21 @@ def _singleton_postgres_repo() -> SqlAlchemyPlatformRepository:
     return SqlAlchemyPlatformRepository(get_engine(use_test_db=False))
 
 
+@lru_cache(maxsize=4)
+def _singleton_s3_storage(
+    bucket_name: str,
+    region: str,
+    endpoint_url: str | None,
+    prefix: str,
+) -> S3StorageBackend:
+    return S3StorageBackend(
+        bucket_name=bucket_name,
+        region=region,
+        endpoint_url=endpoint_url,
+        prefix=prefix,
+    )
+
+
 def get_settings_dep() -> BackendSettings:
     return get_backend_settings()
 
@@ -57,7 +72,12 @@ def get_storage_backend(
     if settings.storage_backend == "local":
         return LocalStorageBackend(settings.local_storage_dir)
     if settings.storage_backend == "s3":
-        return S3StorageBackend(bucket_name="", region="")
+        return _singleton_s3_storage(
+            settings.s3_bucket_name,
+            settings.s3_region,
+            settings.s3_endpoint_url,
+            settings.s3_key_prefix,
+        )
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=f"Unsupported storage backend: {settings.storage_backend}",

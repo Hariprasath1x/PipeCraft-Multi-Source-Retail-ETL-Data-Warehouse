@@ -19,6 +19,7 @@ VALID_LOG_FORMATS: frozenset[str] = frozenset({"json", "text"})
 VALID_LOG_LEVELS: frozenset[str] = frozenset(
     {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 )
+VALID_STORAGE_BACKENDS: frozenset[str] = frozenset({"local", "s3"})
 KNOWN_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
     {
         "change-me-to-a-long-random-secret-in-production",
@@ -74,6 +75,10 @@ class BackendSettings:
     request_id_header: str = "X-Request-ID"
     request_logging_enabled: bool = True
     health_probe_log_enabled: bool = False
+    s3_bucket_name: str = ""
+    s3_region: str = ""
+    s3_endpoint_url: str | None = None
+    s3_key_prefix: str = ""
 
     def __post_init__(self) -> None:
         positive_fields = (
@@ -106,6 +111,15 @@ class BackendSettings:
             )
         if not self.request_id_header or any(c.isspace() for c in self.request_id_header):
             raise ValueError("REQUEST_ID_HEADER must be a non-empty header name without spaces.")
+        if self.storage_backend not in VALID_STORAGE_BACKENDS:
+            raise ValueError(
+                f"Invalid STORAGE_BACKEND '{self.storage_backend}'. Expected 'local' or 's3'."
+            )
+        if self.storage_backend == "s3":
+            if not self.s3_bucket_name.strip():
+                raise ValueError("S3_BUCKET_NAME must be set when STORAGE_BACKEND=s3.")
+            if not self.s3_region.strip():
+                raise ValueError("S3_REGION (or AWS_REGION) must be set when STORAGE_BACKEND=s3.")
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "BackendSettings":
@@ -200,6 +214,13 @@ class BackendSettings:
                 os.getenv("HEALTH_PROBE_LOG_ENABLED", "false"),
                 "HEALTH_PROBE_LOG_ENABLED",
             ),
+            s3_bucket_name=os.getenv("S3_BUCKET_NAME", "").strip(),
+            s3_region=(
+                os.getenv("S3_REGION", "").strip()
+                or os.getenv("AWS_REGION", "").strip()
+            ),
+            s3_endpoint_url=os.getenv("S3_ENDPOINT_URL", "").strip() or None,
+            s3_key_prefix=os.getenv("S3_KEY_PREFIX", "").strip(),
         )
 
 

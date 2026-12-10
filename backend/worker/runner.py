@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import random
 import signal
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,13 @@ from backend.app.repositories.sqlalchemy_platform_repo import (
     _row_to_job,
     datasets_table,
     etl_jobs_table,
+)
+from backend.app.storage.base import (
+    S3StorageBackend,
+    StorageBackend,
+    StorageError,
+    StorageObjectNotFoundError,
+    TransientStorageError,
 )
 from backend.app.storage.local import LocalStorageBackend
 from config.settings import Settings, get_settings
@@ -67,6 +75,11 @@ class WorkerConfig:
     heartbeat_interval_seconds: float | None = None
     use_test_db: bool = False
     local_storage_dir: Path = Path("data/uploads")
+    storage_backend: str = "local"
+    s3_bucket_name: str = ""
+    s3_region: str = ""
+    s3_endpoint_url: str | None = None
+    s3_key_prefix: str = ""
     db_retry_initial_seconds: float = 2.0
     db_retry_max_seconds: float = 30.0
     db_retry_max_attempts: int = 10
@@ -434,12 +447,27 @@ def recover_stale_jobs(
     return recovered
 
 
+def build_worker_storage(config: WorkerConfig) -> StorageBackend:
+    """Instantiate the configured StorageBackend for the worker process."""
+    if config.storage_backend == "local":
+        return LocalStorageBackend(config.local_storage_dir)
+    if config.storage_backend == "s3":
+        return S3StorageBackend(
+            bucket_name=config.s3_bucket_name,
+            region=config.s3_region,
+            endpoint_url=config.s3_endpoint_url,
+            prefix=config.s3_key_prefix,
+        )
+    raise ValueError(f"Unsupported storage backend: {config.storage_backend}")
+
+
 def _resolve_job_inputs(
     engine: Engine,
     job: JobRecord,
-    storage: LocalStorageBackend,
+    storage: StorageBackend,
+    work_dir: Path,
 ) -> tuple[Path | None, dict[str, str] | None, Path, dict[str, str], Path, dict[str, str]]:
-    """Resolve mapped dataset CSV paths and column mappings for a project job."""
+    """Resolve mapped dataset CSVs into an isolated temporary directory via StorageBackend."""
     stmt = (
         select(datasets_table)
         .where(
@@ -476,19 +504,20 @@ def _resolve_job_inputs(
             f"Uploaded 'products' dataset is not mapped (status={products_ds.status})."  # type: ignore[attr-defined]
         )
 
-    customers_path = storage._safe_path(customers_ds.storage_key)  # type: ignore[attr-defined]
-    orders_path = storage._safe_path(orders_ds.storage_key)  # type: ignore[attr-defined]
-    if not customers_path.is_file():
-        raise JobValidationError("Customers CSV file is missing from storage.")
-    if not orders_path.is_file():
-        raise JobValidationError("Orders CSV file is missing from storage.")
+    def _stage_csv(dataset_type: str, storage_key: str, label: str) -> Path:
+        target = work_dir / f"{dataset_type}.csv"
+        try:
+            return storage.download_to_path(storage_key, target)
+        except (StorageObjectNotFoundError, FileNotFoundError) as exc:
+            raise JobValidationError(f"{label} CSV file is missing from storage.") from exc
+
+    customers_path = _stage_csv("customers", customers_ds.storage_key, "Customers")  # type: ignore[attr-defined]
+    orders_path = _stage_csv("orders", orders_ds.storage_key, "Orders")  # type: ignore[attr-defined]
 
     products_path: Path | None = None
     products_mapping: dict[str, str] | None = None
     if products_ds is not None:
-        products_path = storage._safe_path(products_ds.storage_key)  # type: ignore[attr-defined]
-        if not products_path.is_file():
-            raise JobValidationError("Products CSV file is missing from storage.")
+        products_path = _stage_csv("products", products_ds.storage_key, "Products")  # type: ignore[attr-defined]
         products_mapping = dict(products_ds.column_mapping)  # type: ignore[attr-defined]
 
     return (
@@ -523,129 +552,150 @@ def process_job(
     job: JobRecord,
     config: WorkerConfig,
     etl_settings: Settings | None = None,
+    storage: StorageBackend | None = None,
 ) -> ETLRunSummary | None:
     """Execute a claimed ETL job using execute_etl_batch() with claim ownership & retry safety."""
-    storage = LocalStorageBackend(config.local_storage_dir)
-    try:
-        (
-            products_path,
-            products_mapping,
-            customers_path,
-            customers_mapping,
-            orders_path,
-            orders_mapping,
-        ) = _resolve_job_inputs(engine, job, storage)
-    except JobValidationError as exc:
-        logger.warning(
-            "Validation failed for job_id=%d (ws=%d, proj=%d): %s",
-            job.job_id,
-            job.workspace_id,
-            job.project_id,
-            exc,
-        )
-        _fail_queued_job_with_run(engine, job, str(exc))
-        return None
-
-    mode = "full" if job.execution_mode == "full" else "incremental"
-    request = ETLExecutionRequest(
-        workspace_id=job.workspace_id,
-        project_id=job.project_id,
-        mode=mode,
-        owner_type="worker",
-        job_id=job.job_id,
-        use_test_db=config.use_test_db,
-        settings=etl_settings,
-        products_csv_path=products_path,
-        customers_csv_path=customers_path,
-        orders_csv_path=orders_path,
-        product_column_mapping=products_mapping,
-        customer_column_mapping=customers_mapping,
-        order_column_mapping=orders_mapping,
-        lease_ttl_seconds=config.lease_ttl_seconds,
-        heartbeat_interval_seconds=config.heartbeat_interval_seconds,
-        claim_token=job.claim_token,
-        claim_generation=job.claim_generation,
-        persist_quality_details=True,
-        quarantine_storage=storage,
-    )
-
-    try:
-        summary = execute_etl_batch(request)
-        logger.info(
-            "Completed job_id=%d (ws=%d, proj=%d, run_id=%d, status=%s)",
-            job.job_id,
-            job.workspace_id,
-            job.project_id,
-            summary.run_id,
-            summary.status,
-        )
-        return summary
-    except UncertainCommitError as exc:
-        # Never blindly retry or mark failed when TX 2 commit outcome is uncertain.
-        log_exception(
-            logger,
-            f"Uncertain commit for job_id={job.job_id} run_id={exc.run_id}; manual/recovery reconciliation required",
-            exc,
-        )
-        return None
-    except JobOwnershipError as exc:
-        logger.warning(
-            "Stale claim aborted for job_id=%d (gen=%d): %s",
-            job.job_id,
-            job.claim_generation,
-            exc,
-        )
-        return None
-    except LeaseAcquisitionError as exc:
-        # Project is temporarily locked by another active runner (CLI or worker).
-        # Re-queue without consuming an ETL retry attempt.
-        logger.info(
-            "Project %d locked during job_id=%d start; re-queueing without consuming ETL attempt: %s",
-            job.project_id,
-            job.job_id,
-            exc,
-        )
-        _requeue_job(engine, job, f"Waiting for active project lease: {exc}")
-        return None
-    except (LeaseFencingError, Exception) as exc:
-        counts = _read_owned_attempts(engine, job)
-        if counts is None:
+    active_storage = storage or build_worker_storage(config)
+    with tempfile.TemporaryDirectory(prefix=f"pipecraft_job_{job.job_id}_") as tmp_dir:
+        work_dir = Path(tmp_dir)
+        try:
+            (
+                products_path,
+                products_mapping,
+                customers_path,
+                customers_mapping,
+                orders_path,
+                orders_mapping,
+            ) = _resolve_job_inputs(engine, job, active_storage, work_dir)
+        except JobValidationError as exc:
             logger.warning(
-                "Job %d ownership lost before error handling; leaving newer claim untouched.",
+                "Validation failed for job_id=%d (ws=%d, proj=%d): %s",
                 job.job_id,
+                job.workspace_id,
+                job.project_id,
+                exc,
+            )
+            _fail_queued_job_with_run(engine, job, str(exc))
+            return None
+        except TransientStorageError as exc:
+            logger.warning(
+                "Transient storage outage staging job_id=%d (ws=%d, proj=%d); re-queueing: %s",
+                job.job_id,
+                job.workspace_id,
+                job.project_id,
+                exc,
+            )
+            _requeue_job(engine, job, f"Transient storage error: {exc}")
+            return None
+        except StorageError as exc:
+            log_exception(
+                logger,
+                f"Permanent storage error staging job_id={job.job_id} (ws={job.workspace_id}, proj={job.project_id})",
+                exc,
+            )
+            _fail_queued_job_with_run(engine, job, f"Storage access failed: {exc}")
+            return None
+
+        mode = "full" if job.execution_mode == "full" else "incremental"
+        request = ETLExecutionRequest(
+            workspace_id=job.workspace_id,
+            project_id=job.project_id,
+            mode=mode,
+            owner_type="worker",
+            job_id=job.job_id,
+            use_test_db=config.use_test_db,
+            settings=etl_settings,
+            products_csv_path=products_path,
+            customers_csv_path=customers_path,
+            orders_csv_path=orders_path,
+            product_column_mapping=products_mapping,
+            customer_column_mapping=customers_mapping,
+            order_column_mapping=orders_mapping,
+            lease_ttl_seconds=config.lease_ttl_seconds,
+            heartbeat_interval_seconds=config.heartbeat_interval_seconds,
+            claim_token=job.claim_token,
+            claim_generation=job.claim_generation,
+            persist_quality_details=True,
+            quarantine_storage=active_storage,
+        )
+
+        try:
+            summary = execute_etl_batch(request)
+            logger.info(
+                "Completed job_id=%d (ws=%d, proj=%d, run_id=%d, status=%s)",
+                job.job_id,
+                job.workspace_id,
+                job.project_id,
+                summary.run_id,
+                summary.status,
+            )
+            return summary
+        except UncertainCommitError as exc:
+            # Never blindly retry or mark failed when TX 2 commit outcome is uncertain.
+            log_exception(
+                logger,
+                f"Uncertain commit for job_id={job.job_id} run_id={exc.run_id}; manual/recovery reconciliation required",
+                exc,
             )
             return None
-        attempts, max_attempts = counts
-        log_exception(
-            logger,
-            f"ETL execution failed for job_id={job.job_id} attempt={attempts}/{max_attempts}",
-            exc,
-        )
-        if attempts < max_attempts:
-            _requeue_job(engine, job, f"Attempt {attempts} failed: {exc}")
-        else:
-            with engine.begin() as conn:
-                conn.execute(
-                    text(
-                        """
-                        UPDATE platform.etl_jobs
-                        SET claim_token = NULL
-                        WHERE job_id = :job_id
-                          AND workspace_id = :workspace_id
-                          AND project_id = :project_id
-                          AND claim_token = :claim_token
-                          AND claim_generation = :claim_generation;
-                        """
-                    ),
-                    {
-                        "job_id": job.job_id,
-                        "workspace_id": job.workspace_id,
-                        "project_id": job.project_id,
-                        "claim_token": job.claim_token,
-                        "claim_generation": job.claim_generation,
-                    },
+        except JobOwnershipError as exc:
+            logger.warning(
+                "Stale claim aborted for job_id=%d (gen=%d): %s",
+                job.job_id,
+                job.claim_generation,
+                exc,
+            )
+            return None
+        except LeaseAcquisitionError as exc:
+            # Project is temporarily locked by another active runner (CLI or worker).
+            # Re-queue without consuming an ETL retry attempt.
+            logger.info(
+                "Project %d locked during job_id=%d start; re-queueing without consuming ETL attempt: %s",
+                job.project_id,
+                job.job_id,
+                exc,
+            )
+            _requeue_job(engine, job, f"Waiting for active project lease: {exc}")
+            return None
+        except (LeaseFencingError, Exception) as exc:
+            counts = _read_owned_attempts(engine, job)
+            if counts is None:
+                logger.warning(
+                    "Job %d ownership lost before error handling; leaving newer claim untouched.",
+                    job.job_id,
                 )
-        return None
+                return None
+            attempts, max_attempts = counts
+            log_exception(
+                logger,
+                f"ETL execution failed for job_id={job.job_id} attempt={attempts}/{max_attempts}",
+                exc,
+            )
+            if attempts < max_attempts:
+                _requeue_job(engine, job, f"Attempt {attempts} failed: {exc}")
+            else:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE platform.etl_jobs
+                            SET claim_token = NULL
+                            WHERE job_id = :job_id
+                              AND workspace_id = :workspace_id
+                              AND project_id = :project_id
+                              AND claim_token = :claim_token
+                              AND claim_generation = :claim_generation;
+                            """
+                        ),
+                        {
+                            "job_id": job.job_id,
+                            "workspace_id": job.workspace_id,
+                            "project_id": job.project_id,
+                            "claim_token": job.claim_token,
+                            "claim_generation": job.claim_generation,
+                        },
+                    )
+            return None
 
 
 class ETLWorker:
@@ -756,6 +806,11 @@ def build_worker_config(
         poll_interval_seconds=poll_interval_seconds,
         use_test_db=use_test_db,
         local_storage_dir=bs.local_storage_dir,
+        storage_backend=bs.storage_backend,
+        s3_bucket_name=bs.s3_bucket_name,
+        s3_region=bs.s3_region,
+        s3_endpoint_url=bs.s3_endpoint_url,
+        s3_key_prefix=bs.s3_key_prefix,
     )
 
 
