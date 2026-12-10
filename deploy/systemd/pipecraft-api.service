@@ -1,0 +1,44 @@
+# Illustrative systemd unit template for the PipeCraft 2.0 FastAPI API.
+# Status: ILLUSTRATIVE TEMPLATE — not installed or validated on a live Linux host.
+# Do NOT place secrets directly in this file; store them in /etc/pipecraft/pipecraft.env (chmod 0600).
+
+[Unit]
+Description=PipeCraft 2.0 FastAPI Application Server
+Documentation=https://github.com/Hariprasath1x/PipeCraft-Multi-Source-Retail-ETL-Data-Warehouse
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=pipecraft
+Group=pipecraft
+WorkingDirectory=/opt/pipecraft
+EnvironmentFile=/etc/pipecraft/pipecraft.env
+
+# Bind loopback only; Nginx terminates TLS and proxies /api/v1/.
+# --no-access-log avoids duplicate unstructured logs alongside RequestIDMiddleware JSON logs.
+# --forwarded-allow-ips restricts proxy-header trust strictly to loopback Nginx peers (matching TRUSTED_PROXIES).
+ExecStart=/opt/pipecraft/.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 2 --no-access-log --proxy-headers --forwarded-allow-ips=127.0.0.1,::1
+
+# Process supervision & graceful shutdown
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Logging (stdout/stderr -> systemd journal / CloudWatch agent)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pipecraft-api
+
+# Least-privilege filesystem & kernel hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/pipecraft/data /opt/pipecraft/logs
+
+[Install]
+WantedBy=multi-user.target
