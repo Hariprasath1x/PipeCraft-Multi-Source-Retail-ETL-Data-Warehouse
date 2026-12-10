@@ -162,3 +162,54 @@ export interface Job {
 export interface CreateJobRequest {
   execution_mode: ExecutionMode
 }
+
+export type SortDir = 'asc' | 'desc'
+
+export interface PaginatedWarehouseResponse<T> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+}
+
+export interface WarehouseProduct {
+  product_id: number
+  title: string
+  category: string
+  brand: string
+  sku: string | null
+  unit_price: number
+  discount_percentage: number
+  rating: number | null
+  stock: number
+  availability_status: string | null
+  updated_at: string
+}
+
+export interface WarehouseCustomer {
+  customer_id: string
+  full_name: string
+  email: string
+  city: string | null
+  country: string | null
+  segment: string | null
+  signup_date: string | null
+  updated_at: string
+}
+
+export interface WarehouseSale {
+  order_id: string
+  order_item_id: number
+  order_date: string
+  product_id: number
+  product_title: string
+  product_category: string
+  customer_id: string
+  customer_name: string
+  quantity: number
+  unit_price: number
+  discount_amount: number
+  net_amount: number
+  order_status: string
+}

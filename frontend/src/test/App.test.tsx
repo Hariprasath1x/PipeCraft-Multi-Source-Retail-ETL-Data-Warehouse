@@ -82,6 +82,6 @@ describe('PipeCraft 2.0 Frontend Foundation', () => {
     expect(await screen.findByText(/Datasets — Backend API Required/i)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Warehouse/i }))
-    expect(await screen.findByText(/Warehouse — Ready for Backend Integration/i)).toBeInTheDocument()
+    expect(await screen.findByText(/PostgreSQL Warehouse Unavailable/i)).toBeInTheDocument()
   })
 })

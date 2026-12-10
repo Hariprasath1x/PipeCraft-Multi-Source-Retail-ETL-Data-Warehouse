@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import math
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Text,
     func,
     insert,
+    or_,
     select,
     text,
     update,
@@ -34,9 +36,20 @@ from backend.app.repositories.platform_repo import (
     PendingUploadRecord,
     ProjectRecord,
     UserRecord,
+    WarehousePage,
 )
 from backend.app.schemas.datasets import ColumnProfile, DatasetStatus
 from backend.app.schemas.projects import JobStatus
+from backend.app.schemas.warehouse import (
+    WarehouseCustomerItem,
+    WarehouseProductItem,
+    WarehouseSaleItem,
+)
+from src.load.warehouse_loader import (
+    dim_customers_table,
+    dim_products_table,
+    fact_sales_table,
+)
 
 _platform_meta = MetaData(schema="platform")
 _metadata_meta = MetaData(schema="metadata")
@@ -712,4 +725,259 @@ class SqlAlchemyPlatformRepository:
             total_records_rejected=int(agg.total_rejected),
             latest_status=latest_status,
             recent_runs=recent_runs,
+        )
+
+    @staticmethod
+    def _escape_like(term: str) -> str:
+        return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def _paginate_warehouse_query(
+        self,
+        data_stmt: Any,
+        count_stmt: Any,
+        page: int,
+        page_size: int,
+        mapper: Any,
+    ) -> WarehousePage:
+        offset = (page - 1) * page_size
+        with self._engine.connect() as conn:
+            total = int(conn.execute(count_stmt).scalar_one())
+            rows = conn.execute(data_stmt.limit(page_size).offset(offset)).all()
+        total_pages = math.ceil(total / page_size) if total > 0 else 0
+        return WarehousePage(
+            items=[mapper(r) for r in rows],
+            total=total,
+            page=page,
+            page_size=page_size,
+            total_pages=total_pages,
+        )
+
+    def list_warehouse_products(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        category: str | None = None,
+        sort_by: str = "product_id",
+        sort_dir: str = "asc",
+    ) -> WarehousePage:
+        dp = dim_products_table
+        conditions: list[Any] = [
+            dp.c.workspace_id == workspace_id,
+            dp.c.project_id == project_id,
+        ]
+        if search and search.strip():
+            pattern = f"%{self._escape_like(search.strip())}%"
+            conditions.append(
+                or_(
+                    dp.c.title.ilike(pattern, escape="\\"),
+                    dp.c.sku.ilike(pattern, escape="\\"),
+                    dp.c.brand.ilike(pattern, escape="\\"),
+                )
+            )
+        if category and category.strip():
+            conditions.append(dp.c.category == category.strip())
+
+        sort_map = {
+            "product_id": dp.c.product_id,
+            "title": dp.c.title,
+            "unit_price": dp.c.unit_price,
+            "stock": dp.c.stock,
+            "updated_at": dp.c.updated_at,
+        }
+        sort_col = sort_map[sort_by]
+        primary_order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+
+        count_stmt = select(func.count()).select_from(dp).where(*conditions)
+        data_stmt = (
+            select(dp)
+            .where(*conditions)
+            .order_by(primary_order, dp.c.product_key.asc())
+        )
+        return self._paginate_warehouse_query(
+            data_stmt,
+            count_stmt,
+            page,
+            page_size,
+            lambda r: WarehouseProductItem(
+                product_id=int(r.product_id),
+                title=str(r.title),
+                category=str(r.category),
+                brand=str(r.brand),
+                sku=r.sku,
+                unit_price=float(r.unit_price),
+                discount_percentage=float(r.discount_percentage),
+                rating=float(r.rating) if r.rating is not None else None,
+                stock=int(r.stock),
+                availability_status=r.availability_status,
+                updated_at=r.updated_at,
+            ),
+        )
+
+    def list_warehouse_customers(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        segment: str | None = None,
+        country: str | None = None,
+        sort_by: str = "customer_id",
+        sort_dir: str = "asc",
+    ) -> WarehousePage:
+        dc = dim_customers_table
+        conditions: list[Any] = [
+            dc.c.workspace_id == workspace_id,
+            dc.c.project_id == project_id,
+        ]
+        if search and search.strip():
+            pattern = f"%{self._escape_like(search.strip())}%"
+            conditions.append(
+                or_(
+                    dc.c.full_name.ilike(pattern, escape="\\"),
+                    dc.c.email.ilike(pattern, escape="\\"),
+                    dc.c.customer_id.ilike(pattern, escape="\\"),
+                )
+            )
+        if segment and segment.strip():
+            conditions.append(dc.c.segment == segment.strip())
+        if country and country.strip():
+            conditions.append(dc.c.country == country.strip())
+
+        sort_map = {
+            "customer_id": dc.c.customer_id,
+            "full_name": dc.c.full_name,
+            "signup_date": dc.c.signup_date,
+            "updated_at": dc.c.updated_at,
+        }
+        sort_col = sort_map[sort_by]
+        primary_order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+
+        count_stmt = select(func.count()).select_from(dc).where(*conditions)
+        data_stmt = (
+            select(dc)
+            .where(*conditions)
+            .order_by(primary_order, dc.c.customer_key.asc())
+        )
+        return self._paginate_warehouse_query(
+            data_stmt,
+            count_stmt,
+            page,
+            page_size,
+            lambda r: WarehouseCustomerItem(
+                customer_id=str(r.customer_id),
+                full_name=str(r.full_name),
+                email=str(r.email),
+                city=r.city,
+                country=r.country,
+                segment=r.segment,
+                signup_date=r.signup_date,
+                updated_at=r.updated_at,
+            ),
+        )
+
+    def list_warehouse_sales(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        order_id: str | None = None,
+        order_status: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        sort_by: str = "order_date",
+        sort_dir: str = "desc",
+    ) -> WarehousePage:
+        fs = fact_sales_table
+        dp = dim_products_table
+        dc = dim_customers_table
+
+        joined = fs.join(
+            dp,
+            (fs.c.workspace_id == dp.c.workspace_id)
+            & (fs.c.project_id == dp.c.project_id)
+            & (fs.c.product_key == dp.c.product_key),
+        ).join(
+            dc,
+            (fs.c.workspace_id == dc.c.workspace_id)
+            & (fs.c.project_id == dc.c.project_id)
+            & (fs.c.customer_key == dc.c.customer_key),
+        )
+
+        conditions: list[Any] = [
+            fs.c.workspace_id == workspace_id,
+            fs.c.project_id == project_id,
+        ]
+        if order_id and order_id.strip():
+            pattern = f"%{self._escape_like(order_id.strip())}%"
+            conditions.append(fs.c.order_id.ilike(pattern, escape="\\"))
+        if order_status and order_status.strip():
+            conditions.append(fs.c.order_status == order_status.strip())
+        if date_from is not None:
+            conditions.append(fs.c.order_date >= date_from)
+        if date_to is not None:
+            conditions.append(fs.c.order_date <= date_to)
+
+        sort_map = {
+            "order_date": fs.c.order_date,
+            "net_amount": fs.c.net_amount,
+            "quantity": fs.c.quantity,
+            "order_id": fs.c.order_id,
+        }
+        sort_col = sort_map[sort_by]
+        primary_order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+
+        count_stmt = select(func.count()).select_from(joined).where(*conditions)
+        data_stmt = (
+            select(
+                fs.c.order_id,
+                fs.c.order_item_id,
+                fs.c.order_date,
+                dp.c.product_id,
+                dp.c.title.label("product_title"),
+                dp.c.category.label("product_category"),
+                dc.c.customer_id,
+                dc.c.full_name.label("customer_name"),
+                fs.c.quantity,
+                fs.c.unit_price,
+                fs.c.discount_amount,
+                fs.c.net_amount,
+                fs.c.order_status,
+            )
+            .select_from(joined)
+            .where(*conditions)
+            .order_by(
+                primary_order,
+                fs.c.order_id.asc(),
+                fs.c.order_item_id.asc(),
+                fs.c.sales_key.asc(),
+            )
+        )
+        return self._paginate_warehouse_query(
+            data_stmt,
+            count_stmt,
+            page,
+            page_size,
+            lambda r: WarehouseSaleItem(
+                order_id=str(r.order_id),
+                order_item_id=int(r.order_item_id),
+                order_date=r.order_date,
+                product_id=int(r.product_id),
+                product_title=str(r.product_title),
+                product_category=str(r.product_category),
+                customer_id=str(r.customer_id),
+                customer_name=str(r.customer_name),
+                quantity=int(r.quantity),
+                unit_price=float(r.unit_price),
+                discount_amount=float(r.discount_amount),
+                net_amount=float(r.net_amount),
+                order_status=str(r.order_status),
+            ),
         )

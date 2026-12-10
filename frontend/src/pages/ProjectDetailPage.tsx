@@ -6,6 +6,7 @@ import { projectsApi } from '../api/client'
 import { DEV_PREVIEW_PROJECTS } from '../api/fixtures'
 import { DatasetManager } from '../components/datasets/DatasetManager'
 import { JobRunsPanel } from '../components/jobs/JobRunsPanel'
+import { WarehouseExplorerPanel } from '../components/warehouse/WarehouseExplorerPanel'
 import { EmptyState, ErrorState, LoadingState, PreviewNoticeBanner } from '../components/ui/StateViews'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { useAuth } from '../context/AuthContext'
@@ -128,6 +129,8 @@ export function ProjectDetailPage() {
         <DatasetManager projectId={project.project_id} />
       ) : activeTab === 'runs' ? (
         <JobRunsPanel projectId={project.project_id} />
+      ) : activeTab === 'warehouse' ? (
+        <WarehouseExplorerPanel projectId={project.project_id} />
       ) : (
         <EmptyState
           title={`${currentTab.label} — Ready for Backend Integration`}

@@ -10,7 +10,7 @@ until Phase 2B applies `03_platform_and_workspace_isolation.sql` and activates
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from threading import Lock
 from typing import Any, Protocol
 
@@ -29,6 +29,19 @@ ACTIVE_JOB_STATUSES: tuple[str, ...] = (
 
 class ActiveJobExistsError(ValueError):
     """Raised when an active ETL job already exists for a project."""
+
+
+class WarehouseUnavailableError(RuntimeError):
+    """Raised when warehouse exploration is requested without PostgreSQL persistence."""
+
+
+@dataclass
+class WarehousePage:
+    items: list[Any]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
 
 
 @dataclass
@@ -217,6 +230,48 @@ class PlatformRepository(Protocol):
     def get_dashboard_summary(
         self, workspace_id: int, limit_runs: int = 10
     ) -> DashboardSummaryData: ...
+
+    def list_warehouse_products(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        category: str | None = None,
+        sort_by: str = "product_id",
+        sort_dir: str = "asc",
+    ) -> WarehousePage: ...
+
+    def list_warehouse_customers(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        segment: str | None = None,
+        country: str | None = None,
+        sort_by: str = "customer_id",
+        sort_dir: str = "asc",
+    ) -> WarehousePage: ...
+
+    def list_warehouse_sales(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        order_id: str | None = None,
+        order_status: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        sort_by: str = "order_date",
+        sort_dir: str = "desc",
+    ) -> WarehousePage: ...
 
 
 class InMemoryPlatformRepository:
@@ -526,6 +581,57 @@ class InMemoryPlatformRepository:
                 latest_status=latest_status,
                 recent_runs=recent_runs,
             )
+
+    def list_warehouse_products(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        category: str | None = None,
+        sort_by: str = "product_id",
+        sort_dir: str = "asc",
+    ) -> WarehousePage:
+        raise WarehouseUnavailableError(
+            "PostgreSQL platform persistence is required to explore warehouse data."
+        )
+
+    def list_warehouse_customers(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        segment: str | None = None,
+        country: str | None = None,
+        sort_by: str = "customer_id",
+        sort_dir: str = "asc",
+    ) -> WarehousePage:
+        raise WarehouseUnavailableError(
+            "PostgreSQL platform persistence is required to explore warehouse data."
+        )
+
+    def list_warehouse_sales(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        order_id: str | None = None,
+        order_status: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        sort_by: str = "order_date",
+        sort_dir: str = "desc",
+    ) -> WarehousePage:
+        raise WarehouseUnavailableError(
+            "PostgreSQL platform persistence is required to explore warehouse data."
+        )
 
 
 from backend.app.repositories.sqlalchemy_platform_repo import (  # noqa: E402, F401

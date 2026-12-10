@@ -9,10 +9,15 @@ import type {
   DatasetType,
   Job,
   LoginRequest,
+  PaginatedWarehouseResponse,
   Project,
   RegisterRequest,
+  SortDir,
   UploadUrlResponse,
   User,
+  WarehouseCustomer,
+  WarehouseProduct,
+  WarehouseSale,
 } from '../types/api'
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1'
@@ -25,12 +30,14 @@ export const API_BASE_URL: string =
 export class ApiClientError extends Error {
   status: number
   detail: string
+  code?: string
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, code?: string) {
     super(detail)
     this.name = 'ApiClientError'
     this.status = status
     this.detail = detail
+    this.code = code
   }
 }
 
@@ -74,15 +81,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!response.ok) {
     let detail = `Request failed with status ${response.status}`
+    let code: string | undefined
     try {
-      const body = (await response.json()) as { detail?: string }
-      if (body?.detail) {
+      const body = (await response.json()) as {
+        detail?: string | { code?: string; message?: string }
+      }
+      if (typeof body?.detail === 'string') {
         detail = body.detail
+      } else if (body?.detail && typeof body.detail === 'object') {
+        detail = body.detail.message ?? detail
+        code = body.detail.code
       }
     } catch {
       // keep fallback detail
     }
-    throw new ApiClientError(response.status, detail)
+    throw new ApiClientError(response.status, detail, code)
   }
 
   if (response.status === 204) {
@@ -179,4 +192,63 @@ export const jobsApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+}
+
+function buildQuery(params: Record<string, string | number | undefined>): string {
+  const qs = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') {
+      qs.set(k, String(v))
+    }
+  }
+  const encoded = qs.toString()
+  return encoded ? `?${encoded}` : ''
+}
+
+export const warehouseApi = {
+  products: (
+    projectId: number,
+    params: {
+      page?: number
+      page_size?: number
+      search?: string
+      category?: string
+      sort_by?: string
+      sort_dir?: SortDir
+    } = {},
+  ) =>
+    request<PaginatedWarehouseResponse<WarehouseProduct>>(
+      `/projects/${projectId}/warehouse/products${buildQuery(params)}`,
+    ),
+  customers: (
+    projectId: number,
+    params: {
+      page?: number
+      page_size?: number
+      search?: string
+      segment?: string
+      country?: string
+      sort_by?: string
+      sort_dir?: SortDir
+    } = {},
+  ) =>
+    request<PaginatedWarehouseResponse<WarehouseCustomer>>(
+      `/projects/${projectId}/warehouse/customers${buildQuery(params)}`,
+    ),
+  sales: (
+    projectId: number,
+    params: {
+      page?: number
+      page_size?: number
+      order_id?: string
+      order_status?: string
+      date_from?: string
+      date_to?: string
+      sort_by?: string
+      sort_dir?: SortDir
+    } = {},
+  ) =>
+    request<PaginatedWarehouseResponse<WarehouseSale>>(
+      `/projects/${projectId}/warehouse/sales${buildQuery(params)}`,
+    ),
 }
