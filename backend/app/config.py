@@ -50,6 +50,48 @@ def _parse_positive_int_env(raw_value: str, env_name: str) -> int:
 
 
 @dataclass(frozen=True)
+class StorageSettings:
+    """Standalone storage backend settings usable without API JWT configuration."""
+
+    storage_backend: str
+    local_storage_dir: Path
+    s3_bucket_name: str = ""
+    s3_region: str = ""
+    s3_endpoint_url: str | None = None
+    s3_key_prefix: str = ""
+
+    def __post_init__(self) -> None:
+        if self.storage_backend not in VALID_STORAGE_BACKENDS:
+            raise ValueError(
+                f"Invalid STORAGE_BACKEND '{self.storage_backend}'. Expected 'local' or 's3'."
+            )
+        if self.storage_backend == "s3":
+            if not self.s3_bucket_name.strip():
+                raise ValueError("S3_BUCKET_NAME must be set when STORAGE_BACKEND=s3.")
+            if not self.s3_region.strip():
+                raise ValueError(
+                    "S3_REGION (or AWS_REGION) must be set when STORAGE_BACKEND=s3."
+                )
+
+    @classmethod
+    def from_env(cls, env_file: Path | None = None) -> "StorageSettings":
+        dotenv_path = env_file or (PROJECT_ROOT / ".env")
+        load_dotenv(dotenv_path=dotenv_path, override=False)
+        return cls(
+            storage_backend=os.getenv("STORAGE_BACKEND", "local").strip().lower(),
+            local_storage_dir=PROJECT_ROOT
+            / os.getenv("LOCAL_STORAGE_DIR", "data/uploads"),
+            s3_bucket_name=os.getenv("S3_BUCKET_NAME", "").strip(),
+            s3_region=(
+                os.getenv("S3_REGION", "").strip()
+                or os.getenv("AWS_REGION", "").strip()
+            ),
+            s3_endpoint_url=os.getenv("S3_ENDPOINT_URL", "").strip() or None,
+            s3_key_prefix=os.getenv("S3_KEY_PREFIX", "").strip(),
+        )
+
+
+@dataclass(frozen=True)
 class BackendSettings:
     """Immutable FastAPI backend configuration loaded from environment."""
 
@@ -163,15 +205,15 @@ class BackendSettings:
         trusted_proxies = tuple(
             entry.strip() for entry in raw_trusted.split(",") if entry.strip()
         )
+        storage = StorageSettings.from_env(env_file=dotenv_path)
 
         return cls(
             jwt_secret_key=secret,
             jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
             jwt_expire_minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "60")),
             cors_origins=cors_origins,
-            storage_backend=os.getenv("STORAGE_BACKEND", "local").lower(),
-            local_storage_dir=PROJECT_ROOT
-            / os.getenv("LOCAL_STORAGE_DIR", "data/uploads"),
+            storage_backend=storage.storage_backend,
+            local_storage_dir=storage.local_storage_dir,
             max_upload_size_bytes=max_mb * 1024 * 1024,
             platform_persistence=persistence,
             app_env=app_env,
@@ -214,13 +256,10 @@ class BackendSettings:
                 os.getenv("HEALTH_PROBE_LOG_ENABLED", "false"),
                 "HEALTH_PROBE_LOG_ENABLED",
             ),
-            s3_bucket_name=os.getenv("S3_BUCKET_NAME", "").strip(),
-            s3_region=(
-                os.getenv("S3_REGION", "").strip()
-                or os.getenv("AWS_REGION", "").strip()
-            ),
-            s3_endpoint_url=os.getenv("S3_ENDPOINT_URL", "").strip() or None,
-            s3_key_prefix=os.getenv("S3_KEY_PREFIX", "").strip(),
+            s3_bucket_name=storage.s3_bucket_name,
+            s3_region=storage.s3_region,
+            s3_endpoint_url=storage.s3_endpoint_url,
+            s3_key_prefix=storage.s3_key_prefix,
         )
 
 

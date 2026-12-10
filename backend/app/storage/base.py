@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -24,12 +26,35 @@ class TransientStorageError(StorageError):
     """Raised on transient object-storage connectivity, timeout, or 5xx errors."""
 
 
+class StorageConflictError(StorageError, FileExistsError):
+    """Raised when a destination object already exists and overwrite=False."""
+
+
 @dataclass(frozen=True)
 class StoredObjectInfo:
     """Metadata describing an object stored in a backend."""
 
     storage_key: str
     size_bytes: int
+
+
+@dataclass(frozen=True)
+class StoredObjectSummary:
+    """Standardized lifecycle metadata for a stored object across backends.
+
+    Attributes:
+        storage_key: Normalized relative object key within the backend root/prefix.
+        size_bytes: Object size in bytes.
+        last_modified: Timezone-aware UTC modification timestamp when provided by
+            the backend, or ``None`` if unavailable (never fabricated).
+        is_directory: ``False`` for object entries; included for backends that
+            distinguish directory entries.
+    """
+
+    storage_key: str
+    size_bytes: int
+    last_modified: datetime | None
+    is_directory: bool = False
 
 
 class StorageBackend(ABC):
@@ -49,6 +74,29 @@ class StorageBackend(ABC):
         if any(part in {"", ".", ".."} for part in parts):
             raise ValueError("Invalid storage key: path traversal detected.")
         return "/".join(parts)
+
+    @staticmethod
+    def validate_storage_prefix(prefix: str) -> str:
+        """Validate a relative storage prefix without broadening or allowing traversal."""
+        if not isinstance(prefix, str):
+            raise ValueError("Invalid storage prefix: prefix must be a string.")
+        if prefix == "":
+            return ""
+        if "\x00" in prefix or "\\" in prefix:
+            raise ValueError("Invalid storage prefix: illegal character detected.")
+        if prefix.startswith("/"):
+            raise ValueError("Invalid storage prefix: leading '/' is not allowed.")
+        if "//" in prefix:
+            raise ValueError("Invalid storage prefix: empty or malformed prefix path.")
+        trailing_slash = prefix.endswith("/")
+        trimmed = prefix.rstrip("/")
+        if not trimmed:
+            raise ValueError("Invalid storage prefix: empty or malformed prefix path.")
+        segments = trimmed.split("/")
+        if any(seg in {"", ".", ".."} for seg in segments):
+            raise ValueError("Invalid storage prefix: path traversal detected.")
+        normalized = "/".join(segments)
+        return f"{normalized}/" if trailing_slash else normalized
 
     @staticmethod
     def build_dataset_storage_key(workspace_id: int, project_id: int) -> str:
@@ -94,6 +142,29 @@ class StorageBackend(ABC):
     @abstractmethod
     def delete(self, storage_key: str) -> None:
         """Remove `storage_key` if present."""
+
+    @abstractmethod
+    def iter_objects(
+        self,
+        prefix: str = "",
+        *,
+        page_size: int = 100,
+    ) -> Iterator[StoredObjectSummary]:
+        """Lazily iterate stored objects matching `prefix` in bounded pages."""
+
+    @abstractmethod
+    def get_metadata(self, storage_key: str) -> StoredObjectSummary:
+        """Return standardized metadata for `storage_key` without reading its bytes."""
+
+    @abstractmethod
+    def copy_object(
+        self,
+        source_key: str,
+        dest_key: str,
+        *,
+        overwrite: bool = False,
+    ) -> StoredObjectSummary:
+        """Copy `source_key` to `dest_key`, refusing overwrite by default."""
 
 
 from backend.app.storage.s3 import S3StorageBackend  # noqa: E402, F401
