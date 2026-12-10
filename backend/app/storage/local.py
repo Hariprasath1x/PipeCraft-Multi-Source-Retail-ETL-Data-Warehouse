@@ -37,6 +37,12 @@ class LocalStorageBackend(StorageBackend):
         target = self._safe_path(storage_key)
         return target.is_file()
 
+    def get_size(self, storage_key: str) -> int:
+        target = self._safe_path(storage_key)
+        if not target.is_file():
+            raise FileNotFoundError(f"Stored object not found: {storage_key}")
+        return target.stat().st_size
+
     def delete(self, storage_key: str) -> None:
         target = self._safe_path(storage_key)
         if target.is_file():

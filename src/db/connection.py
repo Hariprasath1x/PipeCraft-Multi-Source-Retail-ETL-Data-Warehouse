@@ -15,11 +15,43 @@ def get_engine(
     use_test_db: bool = False,
     settings: Settings | None = None,
     echo: bool = False,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
 ) -> Engine:
     """Create a SQLAlchemy Engine configured for the dev or test PostgreSQL database."""
     cfg = settings or get_settings()
     db_url = cfg.build_database_url(use_test_db=use_test_db)
-    return create_engine(db_url, echo=echo, pool_pre_ping=True)
+
+    effective_lock_ms = (
+        cfg.db_lock_timeout_ms if lock_timeout_ms is None else lock_timeout_ms
+    )
+    effective_stmt_ms = (
+        cfg.db_statement_timeout_ms
+        if statement_timeout_ms is None
+        else statement_timeout_ms
+    )
+
+    pg_options: list[str] = []
+    if effective_lock_ms > 0:
+        pg_options.append(f"-c lock_timeout={int(effective_lock_ms)}")
+    if effective_stmt_ms > 0:
+        pg_options.append(f"-c statement_timeout={int(effective_stmt_ms)}")
+
+    connect_args: dict[str, object] = {
+        "connect_timeout": max(1, int(cfg.db_connect_timeout_seconds)),
+    }
+    if pg_options:
+        connect_args["options"] = " ".join(pg_options)
+
+    return create_engine(
+        db_url,
+        echo=echo,
+        pool_pre_ping=True,
+        pool_size=max(1, int(cfg.db_pool_size)),
+        max_overflow=max(0, int(cfg.db_max_overflow)),
+        pool_recycle=int(cfg.db_pool_recycle_seconds),
+        connect_args=connect_args,
+    )
 
 
 @contextmanager

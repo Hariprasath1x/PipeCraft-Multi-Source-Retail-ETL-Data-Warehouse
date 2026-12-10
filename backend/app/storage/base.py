@@ -49,6 +49,10 @@ class StorageBackend(ABC):
         """Return True if `storage_key` exists."""
 
     @abstractmethod
+    def get_size(self, storage_key: str) -> int:
+        """Return stored object size in bytes without downloading its contents."""
+
+    @abstractmethod
     def delete(self, storage_key: str) -> None:
         """Remove `storage_key` if present."""
 
@@ -71,6 +75,11 @@ class S3StorageBackend(StorageBackend):
         )
 
     def exists(self, storage_key: str) -> bool:
+        raise NotImplementedError(
+            "S3StorageBackend requires Phase 5 boto3 + private S3 bucket provisioning."
+        )
+
+    def get_size(self, storage_key: str) -> int:
         raise NotImplementedError(
             "S3StorageBackend requires Phase 5 boto3 + private S3 bucket provisioning."
         )

@@ -29,6 +29,12 @@ class Settings:
     rejected_data_dir: Path
     sample_data_dir: Path
     log_level: str
+    db_connect_timeout_seconds: int = 5
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_recycle_seconds: int = 1800
+    db_lock_timeout_ms: int = 5000
+    db_statement_timeout_ms: int = 0
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "Settings":
@@ -56,6 +62,12 @@ class Settings:
             / os.getenv("REJECTED_DATA_DIR", "data/rejected"),
             sample_data_dir=PROJECT_ROOT / os.getenv("SAMPLE_DATA_DIR", "data/sample"),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
+            db_connect_timeout_seconds=int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "5")),
+            db_pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
+            db_max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
+            db_pool_recycle_seconds=int(os.getenv("DB_POOL_RECYCLE_SECONDS", "1800")),
+            db_lock_timeout_ms=int(os.getenv("DB_LOCK_TIMEOUT_MS", "5000")),
+            db_statement_timeout_ms=int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "0")),
         )
 
     def build_database_url(self, use_test_db: bool = False) -> URL:

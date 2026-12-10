@@ -31,6 +31,22 @@ class ActiveJobExistsError(ValueError):
     """Raised when an active ETL job already exists for a project."""
 
 
+class UploadTokenConsumedError(ValueError):
+    """Raised when a pending upload token was already consumed or does not exist."""
+
+
+class UploadTokenExpiredError(ValueError):
+    """Raised when a pending upload token has expired."""
+
+
+class UploadAlreadyReceivedError(ValueError):
+    """Raised when a pending upload token has already received a file."""
+
+
+class UploadInProgressError(ValueError):
+    """Raised when another upload request is currently in progress for a token."""
+
+
 class WarehouseUnavailableError(RuntimeError):
     """Raised when warehouse exploration is requested without PostgreSQL persistence."""
 
@@ -186,8 +202,35 @@ class PlatformRepository(Protocol):
     ) -> PendingUploadRecord | None: ...
 
     def mark_upload_received(
-        self, workspace_id: int, project_id: int, upload_token: str, size_bytes: int
+        self,
+        workspace_id: int,
+        project_id: int,
+        upload_token: str,
+        size_bytes: int,
+        *,
+        require_reserved: bool = False,
     ) -> bool: ...
+
+    def reserve_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> PendingUploadRecord: ...
+
+    def release_upload_reservation(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> bool: ...
+
+    def delete_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> bool: ...
+
+    def consume_pending_upload_and_create_dataset(
+        self,
+        workspace_id: int,
+        project_id: int,
+        upload_token: str,
+        record: DatasetRecord,
+        user_id: int | None = None,
+    ) -> DatasetRecord: ...
 
     def create_dataset(self, record: DatasetRecord) -> DatasetRecord: ...
 
@@ -439,7 +482,13 @@ class InMemoryPlatformRepository:
             return pending
 
     def mark_upload_received(
-        self, workspace_id: int, project_id: int, upload_token: str, size_bytes: int
+        self,
+        workspace_id: int,
+        project_id: int,
+        upload_token: str,
+        size_bytes: int,
+        *,
+        require_reserved: bool = False,
     ) -> bool:
         with self._lock:
             pending = self._pending_uploads.get(upload_token)
@@ -449,8 +498,119 @@ class InMemoryPlatformRepository:
                 or pending.project_id != project_id
             ):
                 return False
+            if require_reserved:
+                if pending.uploaded_size_bytes != -1:
+                    return False
+            elif pending.uploaded_size_bytes is not None and pending.uploaded_size_bytes >= 0:
+                return False
             pending.uploaded_size_bytes = size_bytes
             return True
+
+    def reserve_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> PendingUploadRecord:
+        with self._lock:
+            pending = self._pending_uploads.get(upload_token)
+            if (
+                pending is None
+                or pending.workspace_id != workspace_id
+                or pending.project_id != project_id
+            ):
+                raise UploadTokenConsumedError("Upload token not found.")
+            if datetime.now(timezone.utc) > pending.expires_at:
+                raise UploadTokenExpiredError("Upload token expired.")
+            if pending.uploaded_size_bytes == -1:
+                raise UploadInProgressError("Upload is already in progress for this token.")
+            if pending.uploaded_size_bytes is not None:
+                raise UploadAlreadyReceivedError(
+                    "Upload has already been received for this token."
+                )
+            pending.uploaded_size_bytes = -1
+            return pending
+
+    def release_upload_reservation(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> bool:
+        with self._lock:
+            pending = self._pending_uploads.get(upload_token)
+            if (
+                pending is None
+                or pending.workspace_id != workspace_id
+                or pending.project_id != project_id
+                or pending.uploaded_size_bytes != -1
+            ):
+                return False
+            pending.uploaded_size_bytes = None
+            return True
+
+    def delete_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> bool:
+        with self._lock:
+            pending = self._pending_uploads.get(upload_token)
+            if (
+                pending is None
+                or pending.workspace_id != workspace_id
+                or pending.project_id != project_id
+            ):
+                return False
+            del self._pending_uploads[upload_token]
+            return True
+
+    def consume_pending_upload_and_create_dataset(
+        self,
+        workspace_id: int,
+        project_id: int,
+        upload_token: str,
+        record: DatasetRecord,
+        user_id: int | None = None,
+    ) -> DatasetRecord:
+        with self._lock:
+            pending = self._pending_uploads.get(upload_token)
+            if (
+                pending is None
+                or pending.workspace_id != workspace_id
+                or pending.project_id != project_id
+            ):
+                raise UploadTokenConsumedError(
+                    "Upload token has already been consumed or does not exist."
+                )
+            if datetime.now(timezone.utc) > pending.expires_at:
+                raise UploadTokenExpiredError("Upload token expired.")
+            if pending.uploaded_size_bytes is None or pending.uploaded_size_bytes < 0:
+                raise ValueError("Uploaded file has not been received for this token.")
+
+            dataset_id = self._next_dataset_id
+            self._next_dataset_id += 1
+            stored = DatasetRecord(
+                dataset_id=dataset_id,
+                workspace_id=record.workspace_id,
+                project_id=record.project_id,
+                dataset_type=record.dataset_type,
+                original_filename=record.original_filename,
+                storage_key=record.storage_key,
+                file_size_bytes=record.file_size_bytes,
+                row_count=record.row_count,
+                status=record.status,
+                detected_columns=list(record.detected_columns),
+                duplicate_columns=list(record.duplicate_columns),
+                sample_records=list(record.sample_records),
+                suggested_mapping=dict(record.suggested_mapping),
+                column_mapping=dict(record.column_mapping),
+            )
+            self._pending_uploads.pop(upload_token)
+            self._datasets[dataset_id] = stored
+            self._audit_logs.append(
+                {
+                    "workspace_id": workspace_id,
+                    "user_id": user_id,
+                    "action": "dataset.confirmed",
+                    "resource_type": "dataset",
+                    "resource_id": str(dataset_id),
+                    "created_at": datetime.now(timezone.utc),
+                }
+            )
+            return stored
 
     def create_dataset(self, record: DatasetRecord) -> DatasetRecord:
         with self._lock:

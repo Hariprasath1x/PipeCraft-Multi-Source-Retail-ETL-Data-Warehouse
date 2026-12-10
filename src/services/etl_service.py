@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
 
 from config.settings import Settings, get_settings
 from src.db.connection import get_engine
@@ -115,6 +117,9 @@ class _LeaseHeartbeatThread:
             try:
                 # Dedicated short-lived connection per heartbeat; never shared across threads
                 with self._engine.begin() as hb_conn:
+                    if isinstance(hb_conn, Connection):
+                        hb_conn.execute(text("SET LOCAL lock_timeout = '3000'"))
+                        hb_conn.execute(text("SET LOCAL statement_timeout = '4000'"))
                     renew_project_lease(
                         hb_conn, self._lease, ttl_seconds=self._ttl_seconds
                     )

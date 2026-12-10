@@ -21,6 +21,10 @@ from backend.app.repositories.platform_repo import (
     PendingUploadRecord,
     PlatformRepository,
     ProjectRecord,
+    UploadAlreadyReceivedError,
+    UploadInProgressError,
+    UploadTokenConsumedError,
+    UploadTokenExpiredError,
     UserRecord,
 )
 from backend.app.schemas.datasets import (
@@ -43,6 +47,7 @@ from backend.app.storage.base import StorageBackend
 router = APIRouter(tags=["datasets"])
 
 UPLOAD_TOKEN_TTL_SECONDS = 900
+UPLOAD_CHUNK_SIZE = 64 * 1024
 
 
 def _to_dataset_response(ds: DatasetRecord) -> DatasetResponse:
@@ -121,28 +126,68 @@ async def upload_local_dataset_file(
     repo: PlatformRepository = Depends(get_platform_repo),
     storage: StorageBackend = Depends(get_storage_backend),
 ) -> dict[str, int | str]:
-    pending = repo.get_pending_upload(project.workspace_id, project.project_id, upload_token)
-    if pending is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload token not found.")
+    try:
+        try:
+            pending = repo.reserve_pending_upload(
+                project.workspace_id, project.project_id, upload_token
+            )
+        except UploadTokenConsumedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+            ) from exc
+        except UploadTokenExpiredError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE, detail=str(exc)
+            ) from exc
+        except (UploadInProgressError, UploadAlreadyReceivedError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
 
-    if datetime.now(timezone.utc) > pending.expires_at:
-        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Upload token expired.")
+        completed = False
+        try:
+            buffer = bytearray()
+            max_bytes = settings.max_upload_size_bytes
+            while True:
+                remaining_cap = (max_bytes - len(buffer)) + 1
+                chunk = await file.read(min(UPLOAD_CHUNK_SIZE, remaining_cap))
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+                if len(buffer) > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail="Uploaded file exceeds maximum allowed size.",
+                    )
 
-    content = await file.read()
-    if len(content) == 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded CSV is empty.")
-    if len(content) > settings.max_upload_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="Uploaded file exceeds maximum allowed size.",
-        )
+            if len(buffer) == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded CSV is empty."
+                )
 
-    stored = storage.put_bytes(pending.storage_key, content)
-    if not repo.mark_upload_received(
-        project.workspace_id, project.project_id, upload_token, stored.size_bytes
-    ):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload token not found.")
-    return {"upload_token": upload_token, "size_bytes": stored.size_bytes}
+            stored = storage.put_bytes(pending.storage_key, bytes(buffer))
+            marked = repo.mark_upload_received(
+                project.workspace_id,
+                project.project_id,
+                upload_token,
+                stored.size_bytes,
+                require_reserved=True,
+            )
+            if not marked:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Upload reservation is no longer active.",
+                )
+            completed = True
+            return {"upload_token": upload_token, "size_bytes": stored.size_bytes}
+        finally:
+            if not completed:
+                storage.delete(pending.storage_key)
+                repo.release_upload_reservation(
+                    project.workspace_id, project.project_id, upload_token
+                )
+    finally:
+        await file.close()
 
 
 @router.post(
@@ -154,6 +199,7 @@ def confirm_dataset_upload(
     payload: ConfirmUploadRequest,
     project: ProjectRecord = Depends(require_project_access),
     current_user: UserRecord = Depends(get_current_user),
+    settings: BackendSettings = Depends(get_settings_dep),
     repo: PlatformRepository = Depends(get_platform_repo),
     storage: StorageBackend = Depends(get_storage_backend),
 ) -> DatasetResponse:
@@ -163,43 +209,83 @@ def confirm_dataset_upload(
     if pending is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload token not found.")
 
+    if datetime.now(timezone.utc) > pending.expires_at:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Upload token expired.")
+
+    if pending.uploaded_size_bytes is None or pending.uploaded_size_bytes < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file has not been received for this token.",
+        )
+
+    if pending.uploaded_size_bytes > settings.max_upload_size_bytes:
+        storage.delete(pending.storage_key)
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Uploaded file exceeds maximum allowed size.",
+        )
+
+    if pending.uploaded_size_bytes != pending.declared_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file size does not match declared size.",
+        )
+
     if not storage.exists(pending.storage_key):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file object was not found in storage.",
         )
 
+    actual_size = storage.get_size(pending.storage_key)
+    if actual_size > settings.max_upload_size_bytes:
+        storage.delete(pending.storage_key)
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Uploaded file exceeds maximum allowed size.",
+        )
+    if actual_size != pending.uploaded_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Stored file size does not match recorded upload size.",
+        )
+
     raw_bytes = storage.get_bytes(pending.storage_key)
+
     try:
         inspection = inspect_csv_bytes(raw_bytes, pending.dataset_type)
     except CSVInspectionError as exc:
         storage.delete(pending.storage_key)
+        repo.delete_pending_upload(project.workspace_id, project.project_id, payload.upload_token)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
-    dataset = repo.create_dataset(
-        DatasetRecord(
-            dataset_id=0,
-            workspace_id=project.workspace_id,
-            project_id=project.project_id,
-            dataset_type=pending.dataset_type,
-            original_filename=Path(payload.original_filename).name,
-            storage_key=pending.storage_key,
-            file_size_bytes=len(raw_bytes),
-            row_count=inspection.row_count,
-            status="uploaded",
-            detected_columns=inspection.detected_columns,
-            duplicate_columns=inspection.duplicate_columns,
-            sample_records=inspection.sample_records,
-            suggested_mapping=inspection.suggested_mapping,
+    record = DatasetRecord(
+        dataset_id=0,
+        workspace_id=project.workspace_id,
+        project_id=project.project_id,
+        dataset_type=pending.dataset_type,
+        original_filename=Path(payload.original_filename).name,
+        storage_key=pending.storage_key,
+        file_size_bytes=len(raw_bytes),
+        row_count=inspection.row_count,
+        status="uploaded",
+        detected_columns=inspection.detected_columns,
+        duplicate_columns=inspection.duplicate_columns,
+        sample_records=inspection.sample_records,
+        suggested_mapping=inspection.suggested_mapping,
+    )
+    try:
+        dataset = repo.consume_pending_upload_and_create_dataset(
+            project.workspace_id,
+            project.project_id,
+            payload.upload_token,
+            record,
+            user_id=current_user.user_id,
         )
-    )
-    repo.record_audit_log(
-        project.workspace_id,
-        current_user.user_id,
-        "dataset.confirmed",
-        "dataset",
-        str(dataset.dataset_id),
-    )
+    except UploadTokenExpiredError as exc:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(exc)) from exc
+    except UploadTokenConsumedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return _to_dataset_response(dataset)
 
 

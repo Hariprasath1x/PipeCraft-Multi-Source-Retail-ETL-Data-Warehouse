@@ -12,6 +12,17 @@ from dotenv import load_dotenv
 from config.settings import PROJECT_ROOT
 
 
+MIN_JWT_SECRET_LENGTH = 32
+KNOWN_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
+    {
+        "change-me-to-a-long-random-secret-in-production",
+        "changeme",
+        "secret",
+        "dev-secret",
+    }
+)
+
+
 @dataclass(frozen=True)
 class BackendSettings:
     """Immutable FastAPI backend configuration loaded from environment."""
@@ -24,15 +35,36 @@ class BackendSettings:
     local_storage_dir: Path
     max_upload_size_bytes: int
     platform_persistence: str
+    app_env: str = "development"
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "BackendSettings":
         dotenv_path = env_file or (PROJECT_ROOT / ".env")
         load_dotenv(dotenv_path=dotenv_path, override=False)
 
+        app_env = os.getenv("APP_ENV", "development").strip().lower()
+        persistence = os.getenv("PLATFORM_PERSISTENCE", "memory").strip().lower()
+        if persistence not in {"memory", "postgres"}:
+            raise ValueError(
+                f"Invalid PLATFORM_PERSISTENCE='{persistence}'. Expected 'memory' or 'postgres'."
+            )
+
         secret = os.getenv("JWT_SECRET_KEY", "").strip()
-        if not secret or secret == "change-me-to-a-long-random-secret-in-production":
-            # Ephemeral per-process dev secret when no production secret is configured
+        is_missing_or_placeholder = not secret or secret.lower() in KNOWN_PLACEHOLDER_SECRETS
+        requires_strict_secret = persistence == "postgres" or app_env == "production"
+
+        if requires_strict_secret:
+            if is_missing_or_placeholder:
+                raise ValueError(
+                    "JWT_SECRET_KEY must be explicitly set to a non-placeholder secret "
+                    "when PLATFORM_PERSISTENCE=postgres or APP_ENV=production."
+                )
+            if len(secret) < MIN_JWT_SECRET_LENGTH:
+                raise ValueError(
+                    f"JWT_SECRET_KEY must be at least {MIN_JWT_SECRET_LENGTH} characters long."
+                )
+        elif is_missing_or_placeholder:
+            # Ephemeral per-process dev secret only for local memory-mode development
             secret = secrets.token_urlsafe(32)
 
         raw_origins = os.getenv(
@@ -42,12 +74,6 @@ class BackendSettings:
             origin.strip() for origin in raw_origins.split(",") if origin.strip()
         )
         max_mb = int(os.getenv("MAX_UPLOAD_SIZE_MB", "10"))
-
-        persistence = os.getenv("PLATFORM_PERSISTENCE", "memory").lower()
-        if persistence not in {"memory", "postgres"}:
-            raise ValueError(
-                f"Invalid PLATFORM_PERSISTENCE='{persistence}'. Expected 'memory' or 'postgres'."
-            )
 
         return cls(
             jwt_secret_key=secret,
@@ -59,6 +85,7 @@ class BackendSettings:
             / os.getenv("LOCAL_STORAGE_DIR", "data/uploads"),
             max_upload_size_bytes=max_mb * 1024 * 1024,
             platform_persistence=persistence,
+            app_env=app_env,
         )
 
 

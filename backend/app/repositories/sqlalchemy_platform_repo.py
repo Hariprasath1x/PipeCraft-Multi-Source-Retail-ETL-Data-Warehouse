@@ -18,6 +18,7 @@ from sqlalchemy import (
     Table,
     Text,
     cast,
+    delete,
     func,
     insert,
     or_,
@@ -37,6 +38,10 @@ from backend.app.repositories.platform_repo import (
     JobRecord,
     PendingUploadRecord,
     ProjectRecord,
+    UploadAlreadyReceivedError,
+    UploadInProgressError,
+    UploadTokenConsumedError,
+    UploadTokenExpiredError,
     UserRecord,
     WarehousePage,
 )
@@ -504,7 +509,84 @@ class SqlAlchemyPlatformRepository:
         )
 
     def mark_upload_received(
-        self, workspace_id: int, project_id: int, upload_token: str, size_bytes: int
+        self,
+        workspace_id: int,
+        project_id: int,
+        upload_token: str,
+        size_bytes: int,
+        *,
+        require_reserved: bool = False,
+    ) -> bool:
+        if require_reserved:
+            state_guard = pending_uploads_table.c.uploaded_size_bytes == -1
+        else:
+            state_guard = or_(
+                pending_uploads_table.c.uploaded_size_bytes.is_(None),
+                pending_uploads_table.c.uploaded_size_bytes == -1,
+            )
+        stmt = (
+            update(pending_uploads_table)
+            .where(
+                pending_uploads_table.c.workspace_id == workspace_id,
+                pending_uploads_table.c.project_id == project_id,
+                pending_uploads_table.c.upload_token == upload_token,
+                state_guard,
+            )
+            .values(uploaded_size_bytes=size_bytes)
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(stmt)
+        return res.rowcount > 0
+
+    def reserve_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> PendingUploadRecord:
+        reserve_stmt = (
+            update(pending_uploads_table)
+            .where(
+                pending_uploads_table.c.workspace_id == workspace_id,
+                pending_uploads_table.c.project_id == project_id,
+                pending_uploads_table.c.upload_token == upload_token,
+                pending_uploads_table.c.uploaded_size_bytes.is_(None),
+                pending_uploads_table.c.expires_at >= func.now(),
+            )
+            .values(uploaded_size_bytes=-1)
+            .returning(pending_uploads_table)
+        )
+        inspect_stmt = select(pending_uploads_table).where(
+            pending_uploads_table.c.workspace_id == workspace_id,
+            pending_uploads_table.c.project_id == project_id,
+            pending_uploads_table.c.upload_token == upload_token,
+        )
+        with self._engine.begin() as conn:
+            reserved = conn.execute(reserve_stmt).fetchone()
+            if reserved is None:
+                existing = conn.execute(inspect_stmt).fetchone()
+                if existing is None:
+                    raise UploadTokenConsumedError("Upload token not found.")
+                if datetime.now(timezone.utc) > existing.expires_at:
+                    raise UploadTokenExpiredError("Upload token expired.")
+                if existing.uploaded_size_bytes == -1:
+                    raise UploadInProgressError("Upload is already in progress for this token.")
+                raise UploadAlreadyReceivedError(
+                    "Upload has already been received for this token."
+                )
+        return PendingUploadRecord(
+            upload_token=reserved.upload_token,
+            workspace_id=int(reserved.workspace_id),
+            project_id=int(reserved.project_id),
+            dataset_type=reserved.dataset_type,
+            original_filename=reserved.original_filename,
+            storage_key=reserved.storage_key,
+            declared_size_bytes=int(reserved.declared_size_bytes),
+            expires_at=reserved.expires_at,
+            uploaded_size_bytes=int(reserved.uploaded_size_bytes)
+            if reserved.uploaded_size_bytes is not None
+            else None,
+        )
+
+    def release_upload_reservation(
+        self, workspace_id: int, project_id: int, upload_token: str
     ) -> bool:
         stmt = (
             update(pending_uploads_table)
@@ -512,12 +594,90 @@ class SqlAlchemyPlatformRepository:
                 pending_uploads_table.c.workspace_id == workspace_id,
                 pending_uploads_table.c.project_id == project_id,
                 pending_uploads_table.c.upload_token == upload_token,
+                pending_uploads_table.c.uploaded_size_bytes == -1,
             )
-            .values(uploaded_size_bytes=size_bytes)
+            .values(uploaded_size_bytes=None)
         )
         with self._engine.begin() as conn:
             res = conn.execute(stmt)
         return res.rowcount > 0
+
+    def delete_pending_upload(
+        self, workspace_id: int, project_id: int, upload_token: str
+    ) -> bool:
+        stmt = delete(pending_uploads_table).where(
+            pending_uploads_table.c.workspace_id == workspace_id,
+            pending_uploads_table.c.project_id == project_id,
+            pending_uploads_table.c.upload_token == upload_token,
+        )
+        with self._engine.begin() as conn:
+            res = conn.execute(stmt)
+        return res.rowcount > 0
+
+    def consume_pending_upload_and_create_dataset(
+        self,
+        workspace_id: int,
+        project_id: int,
+        upload_token: str,
+        record: DatasetRecord,
+        user_id: int | None = None,
+    ) -> DatasetRecord:
+        del_stmt = (
+            delete(pending_uploads_table)
+            .where(
+                pending_uploads_table.c.workspace_id == workspace_id,
+                pending_uploads_table.c.project_id == project_id,
+                pending_uploads_table.c.upload_token == upload_token,
+            )
+            .returning(pending_uploads_table)
+        )
+        ins_stmt = (
+            insert(datasets_table)
+            .values(
+                workspace_id=record.workspace_id,
+                project_id=record.project_id,
+                dataset_type=record.dataset_type,
+                original_filename=record.original_filename,
+                storage_key=record.storage_key,
+                file_size_bytes=record.file_size_bytes,
+                row_count=record.row_count,
+                status=record.status,
+                detected_columns_json=[c.model_dump() for c in record.detected_columns],
+                duplicate_columns_json=list(record.duplicate_columns),
+                sample_records_json=[
+                    {
+                        k: (None if isinstance(v, float) and not math.isfinite(v) else v)
+                        for k, v in row.items()
+                    }
+                    for row in record.sample_records
+                ],
+                suggested_mapping_json=dict(record.suggested_mapping),
+                column_mapping_json=dict(record.column_mapping),
+            )
+            .returning(datasets_table)
+        )
+        with self._engine.begin() as conn:
+            pending_row = conn.execute(del_stmt).fetchone()
+            if pending_row is None:
+                raise UploadTokenConsumedError(
+                    "Upload token has already been consumed or does not exist."
+                )
+            if datetime.now(timezone.utc) > pending_row.expires_at:
+                raise UploadTokenExpiredError("Upload token expired.")
+            if pending_row.uploaded_size_bytes is None or pending_row.uploaded_size_bytes < 0:
+                raise ValueError("Uploaded file has not been received for this token.")
+
+            ds_row = conn.execute(ins_stmt).one()
+            conn.execute(
+                insert(audit_logs_table).values(
+                    workspace_id=workspace_id,
+                    user_id=user_id,
+                    action="dataset.confirmed",
+                    resource_type="dataset",
+                    resource_id=str(ds_row.dataset_id),
+                )
+            )
+        return _row_to_dataset(ds_row)
 
     def create_dataset(self, record: DatasetRecord) -> DatasetRecord:
         stmt = (
