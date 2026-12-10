@@ -10,10 +10,17 @@ from fastapi.responses import JSONResponse
 
 from backend.app.config import BackendSettings, get_backend_settings
 from backend.app.dependencies import _singleton_postgres_repo
+from backend.app.middleware.rate_limit import (
+    RateLimitMiddleware,
+    SlidingWindowRateLimiter,
+)
 from backend.app.routers import auth, analytics, datasets, health, jobs, projects, quality, warehouse
 
 
-def create_app(settings_override: BackendSettings | None = None) -> FastAPI:
+def create_app(
+    settings_override: BackendSettings | None = None,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
+) -> FastAPI:
     """Create and configure the PipeCraft 2.0 FastAPI application."""
     settings = settings_override or get_backend_settings()
 
@@ -30,6 +37,15 @@ def create_app(settings_override: BackendSettings | None = None) -> FastAPI:
         description="Cloud-Based Retail Data Ingestion & ETL Platform API",
         lifespan=lifespan,
     )
+
+    # Add RateLimitMiddleware before CORSMiddleware so CORSMiddleware remains outermost
+    # and attaches CORS headers even to HTTP 429 responses.
+    if settings.rate_limit_enabled:
+        app.add_middleware(
+            RateLimitMiddleware,
+            settings=settings,
+            limiter=rate_limiter,
+        )
 
     app.add_middleware(
         CORSMiddleware,

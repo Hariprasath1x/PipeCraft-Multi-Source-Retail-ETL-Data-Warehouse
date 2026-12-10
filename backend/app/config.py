@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from config.settings import PROJECT_ROOT
 
 
 MIN_JWT_SECRET_LENGTH = 32
+DEFAULT_TRUSTED_PROXIES: tuple[str, ...] = ("127.0.0.1", "::1")
 KNOWN_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
     {
         "change-me-to-a-long-random-secret-in-production",
@@ -21,6 +23,25 @@ KNOWN_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
         "dev-secret",
     }
 )
+
+
+def _parse_bool_env(raw_value: str, env_name: str) -> bool:
+    normalized = raw_value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"Invalid boolean value for {env_name}: '{raw_value}'.")
+
+
+def _parse_positive_int_env(raw_value: str, env_name: str) -> int:
+    try:
+        parsed = int(raw_value.strip())
+    except ValueError as exc:
+        raise ValueError(f"{env_name} must be a positive integer.") from exc
+    if parsed < 1:
+        raise ValueError(f"{env_name} must be at least 1.")
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -36,6 +57,35 @@ class BackendSettings:
     max_upload_size_bytes: int
     platform_persistence: str
     app_env: str = "development"
+    rate_limit_enabled: bool = True
+    trusted_proxies: tuple[str, ...] = DEFAULT_TRUSTED_PROXIES
+    rate_limit_window_seconds: int = 60
+    rate_limit_auth_requests: int = 10
+    rate_limit_upload_requests: int = 20
+    rate_limit_job_requests: int = 10
+    rate_limit_read_requests: int = 120
+    rate_limit_max_keys: int = 10000
+
+    def __post_init__(self) -> None:
+        positive_fields = (
+            ("rate_limit_window_seconds", self.rate_limit_window_seconds),
+            ("rate_limit_auth_requests", self.rate_limit_auth_requests),
+            ("rate_limit_upload_requests", self.rate_limit_upload_requests),
+            ("rate_limit_job_requests", self.rate_limit_job_requests),
+            ("rate_limit_read_requests", self.rate_limit_read_requests),
+            ("rate_limit_max_keys", self.rate_limit_max_keys),
+        )
+        for field_name, value in positive_fields:
+            if value < 1:
+                raise ValueError(f"{field_name} must be at least 1.")
+
+        for entry in self.trusted_proxies:
+            try:
+                ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid TRUSTED_PROXIES entry '{entry}'. Must be a valid IP or CIDR."
+                ) from exc
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "BackendSettings":
@@ -75,6 +125,11 @@ class BackendSettings:
         )
         max_mb = int(os.getenv("MAX_UPLOAD_SIZE_MB", "10"))
 
+        raw_trusted = os.getenv("TRUSTED_PROXIES", "127.0.0.1,::1")
+        trusted_proxies = tuple(
+            entry.strip() for entry in raw_trusted.split(",") if entry.strip()
+        )
+
         return cls(
             jwt_secret_key=secret,
             jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
@@ -86,6 +141,34 @@ class BackendSettings:
             max_upload_size_bytes=max_mb * 1024 * 1024,
             platform_persistence=persistence,
             app_env=app_env,
+            rate_limit_enabled=_parse_bool_env(
+                os.getenv("RATE_LIMIT_ENABLED", "true"), "RATE_LIMIT_ENABLED"
+            ),
+            trusted_proxies=trusted_proxies,
+            rate_limit_window_seconds=_parse_positive_int_env(
+                os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"),
+                "RATE_LIMIT_WINDOW_SECONDS",
+            ),
+            rate_limit_auth_requests=_parse_positive_int_env(
+                os.getenv("RATE_LIMIT_AUTH_REQUESTS", "10"),
+                "RATE_LIMIT_AUTH_REQUESTS",
+            ),
+            rate_limit_upload_requests=_parse_positive_int_env(
+                os.getenv("RATE_LIMIT_UPLOAD_REQUESTS", "20"),
+                "RATE_LIMIT_UPLOAD_REQUESTS",
+            ),
+            rate_limit_job_requests=_parse_positive_int_env(
+                os.getenv("RATE_LIMIT_JOB_REQUESTS", "10"),
+                "RATE_LIMIT_JOB_REQUESTS",
+            ),
+            rate_limit_read_requests=_parse_positive_int_env(
+                os.getenv("RATE_LIMIT_READ_REQUESTS", "120"),
+                "RATE_LIMIT_READ_REQUESTS",
+            ),
+            rate_limit_max_keys=_parse_positive_int_env(
+                os.getenv("RATE_LIMIT_MAX_KEYS", "10000"),
+                "RATE_LIMIT_MAX_KEYS",
+            ),
         )
 
 
