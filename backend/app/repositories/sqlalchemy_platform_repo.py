@@ -249,19 +249,63 @@ class SqlAlchemyPlatformRepository:
         self._engine = engine
 
     def verify_schema_ready(self) -> None:
-        """Read-only startup check verifying DB connectivity and `platform` tables."""
-        with self._engine.connect() as conn:
-            ready = conn.execute(
+        """Read-only check verifying DB connectivity and migrations 03, 04, and 05."""
+        with self._engine.begin() as conn:
+            conn.execute(text("SET LOCAL lock_timeout = '1500';"))
+            conn.execute(text("SET LOCAL statement_timeout = '2000';"))
+            row = conn.execute(
                 text(
-                    "SELECT to_regclass('platform.users') IS NOT NULL "
-                    "AND to_regclass('platform.projects') IS NOT NULL "
-                    "AND to_regclass('platform.etl_jobs') IS NOT NULL;"
+                    """
+                    SELECT
+                        1 AS db_ok,
+                        (
+                            to_regclass('platform.users') IS NOT NULL
+                            AND to_regclass('platform.workspaces') IS NOT NULL
+                            AND to_regclass('platform.projects') IS NOT NULL
+                            AND to_regclass('platform.pending_uploads') IS NOT NULL
+                            AND to_regclass('platform.datasets') IS NOT NULL
+                            AND to_regclass('platform.project_execution_locks') IS NOT NULL
+                            AND to_regclass('platform.audit_logs') IS NOT NULL
+                            AND to_regclass('platform.etl_jobs') IS NOT NULL
+                        ) AS has_m03,
+                        (
+                            EXISTS (
+                                SELECT 1
+                                FROM information_schema.columns
+                                WHERE table_schema = 'platform'
+                                  AND table_name = 'etl_jobs'
+                                  AND column_name = 'claim_token'
+                            )
+                            AND EXISTS (
+                                SELECT 1
+                                FROM information_schema.columns
+                                WHERE table_schema = 'platform'
+                                  AND table_name = 'etl_jobs'
+                                  AND column_name = 'claim_generation'
+                            )
+                        ) AS has_m04,
+                        (
+                            to_regclass('platform.etl_run_source_quality') IS NOT NULL
+                            AND to_regclass('platform.etl_rejected_records') IS NOT NULL
+                        ) AS has_m05;
+                    """
                 )
-            ).scalar_one()
-        if ready is not True:
+            ).one()
+
+        if row.db_ok != 1 or not bool(row.has_m03):
             raise RuntimeError(
-                "PostgreSQL platform schema is not initialized. "
+                "PostgreSQL platform schema (migration 03) is not initialized. "
                 "Apply sql/ddl/03_platform_and_workspace_isolation.sql first."
+            )
+        if not bool(row.has_m04):
+            raise RuntimeError(
+                "PostgreSQL worker claim schema (migration 04) is missing. "
+                "Apply sql/ddl/04_worker_claim_ownership.sql first."
+            )
+        if not bool(row.has_m05):
+            raise RuntimeError(
+                "PostgreSQL data quality schema (migration 05) is missing. "
+                "Apply sql/ddl/05_data_quality_persistence.sql first."
             )
 
     def create_user_and_workspace(

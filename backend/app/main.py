@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -26,9 +27,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # Validate PostgreSQL connectivity & schema readiness on startup (read-only; never auto-creates tables)
+        # Validate PostgreSQL connectivity & schema readiness on startup (read-only; never auto-creates tables).
+        # If PostgreSQL is temporarily unavailable or unmigrated, start in degraded mode so
+        # /health/live returns 200 and /health/ready returns 503 until DB/schema recovers.
         if settings.platform_persistence == "postgres":
-            _singleton_postgres_repo().verify_schema_ready()
+            try:
+                _singleton_postgres_repo().verify_schema_ready()
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "PostgreSQL startup readiness check failed (%s); "
+                    "starting in degraded mode until database and migrations 03-05 are ready.",
+                    type(exc).__name__,
+                )
         yield
 
     app = FastAPI(

@@ -175,6 +175,8 @@ class DatasetRecord:
 class PlatformRepository(Protocol):
     """Repository interface for Phase 2A platform entities."""
 
+    def verify_schema_ready(self) -> None: ...
+
     def create_user_and_workspace(
         self, email: str, password_hash: str, full_name: str, workspace_name: str | None
     ) -> UserRecord: ...
@@ -375,6 +377,9 @@ class InMemoryPlatformRepository:
         self._datasets: dict[int, DatasetRecord] = {}
         self._jobs: dict[int, JobRecord] = {}
         self._audit_logs: list[dict[str, Any]] = []
+
+    def verify_schema_ready(self) -> None:
+        return None
 
     def create_user_and_workspace(
         self,
