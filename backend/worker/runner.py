@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import random
 import signal
 import threading
 from dataclasses import dataclass
@@ -11,6 +12,16 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import (
+    DataError,
+    DisconnectionError,
+    IntegrityError,
+    InterfaceError,
+    NotSupportedError,
+    OperationalError,
+    ProgrammingError,
+    TimeoutError as SATimeoutError,
+)
 
 from backend.app.config import BackendSettings, get_backend_settings
 from backend.app.repositories.platform_repo import JobRecord
@@ -56,6 +67,49 @@ class WorkerConfig:
     heartbeat_interval_seconds: float | None = None
     use_test_db: bool = False
     local_storage_dir: Path = Path("data/uploads")
+    db_retry_initial_seconds: float = 2.0
+    db_retry_max_seconds: float = 30.0
+    db_retry_max_attempts: int = 10
+    db_retry_jitter_ratio: float = 0.2
+
+
+def is_transient_db_error(exc: BaseException) -> bool:
+    """Return True only for transient PostgreSQL connectivity/pool outages.
+
+    Permanent errors (SQL syntax/schema errors, data/integrity violations,
+    authentication failures, and application/fencing errors) return False.
+    """
+    if isinstance(
+        exc,
+        (ProgrammingError, DataError, IntegrityError, NotSupportedError),
+    ):
+        return False
+
+    if isinstance(exc, (DisconnectionError, InterfaceError, SATimeoutError)):
+        return True
+
+    if isinstance(exc, OperationalError):
+        orig = getattr(exc, "orig", None)
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        if isinstance(sqlstate, str) and sqlstate.startswith(("28", "42", "22", "23")):
+            # 28*: invalid auth, 42*: syntax/missing object, 22*/23*: data/integrity
+            return False
+        return True
+
+    return False
+
+
+def compute_backoff_delay(
+    attempt: int,
+    initial_seconds: float,
+    max_seconds: float,
+    jitter_ratio: float = 0.2,
+) -> float:
+    """Compute bounded exponential backoff with positive jitter."""
+    exponent = max(0, attempt - 1)
+    base = min(max_seconds, initial_seconds * (2**exponent))
+    jitter = random.uniform(0.0, base * max(0.0, jitter_ratio))
+    return min(max_seconds, max(0.05, base + jitter))
 
 
 def claim_next_job(
@@ -634,8 +688,57 @@ class ETLWorker:
 
     def run_forever(self, max_iterations: int | None = None) -> None:
         iterations = 0
+        consecutive_db_failures = 0
         while not self._stop_event.is_set():
-            processed = self.run_once()
+            try:
+                processed = self.run_once()
+            except Exception as exc:
+                if not is_transient_db_error(exc):
+                    log_exception(
+                        logger,
+                        "Permanent worker error encountered; stopping without retry",
+                        exc,
+                    )
+                    raise
+
+                consecutive_db_failures += 1
+                if consecutive_db_failures >= self._config.db_retry_max_attempts:
+                    log_exception(
+                        logger,
+                        f"Transient PostgreSQL outage persisted for {consecutive_db_failures} "
+                        "consecutive attempts; exiting for supervisor restart",
+                        exc,
+                    )
+                    raise
+
+                delay = compute_backoff_delay(
+                    consecutive_db_failures,
+                    self._config.db_retry_initial_seconds,
+                    self._config.db_retry_max_seconds,
+                    self._config.db_retry_jitter_ratio,
+                )
+                logger.warning(
+                    "Transient PostgreSQL outage (attempt %d/%d); backing off %.2fs: %s",
+                    consecutive_db_failures,
+                    self._config.db_retry_max_attempts,
+                    delay,
+                    type(exc).__name__,
+                )
+                self._engine.dispose()
+                if self._stop_event.wait(timeout=delay):
+                    logger.info(
+                        "Shutdown requested during PostgreSQL outage backoff; exiting cleanly."
+                    )
+                    break
+                continue
+
+            if consecutive_db_failures > 0:
+                logger.info(
+                    "Worker recovered from transient PostgreSQL outage after %d failed attempt(s).",
+                    consecutive_db_failures,
+                )
+                consecutive_db_failures = 0
+
             iterations += 1
             if max_iterations is not None and iterations >= max_iterations:
                 break
@@ -683,6 +786,9 @@ def main(argv: list[str] | None = None) -> int:
             worker.run_once()
         else:
             worker.run_forever()
+    except Exception as exc:
+        log_exception(logger, "ETL worker terminated with error", exc)
+        return 1
     finally:
         engine.dispose()
     return 0

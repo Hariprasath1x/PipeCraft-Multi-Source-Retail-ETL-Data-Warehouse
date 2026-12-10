@@ -1,0 +1,45 @@
+# Illustrative systemd unit template for the PipeCraft 2.0 ETL Worker.
+# Do NOT place secrets directly in this file; store them in /etc/pipecraft/pipecraft.env (chmod 0600).
+#
+# Required host setup (Linux):
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin pipecraft
+#   sudo install -d -o pipecraft -g pipecraft -m 0750 /etc/pipecraft
+#   sudo install -o pipecraft -g pipecraft -m 0600 .env.production /etc/pipecraft/pipecraft.env
+#   sudo chown -R pipecraft:pipecraft /opt/pipecraft/data /opt/pipecraft/logs
+
+[Unit]
+Description=PipeCraft 2.0 PostgreSQL ETL Background Worker
+Documentation=https://github.com/Hariprasath1x/PipeCraft-Multi-Source-Retail-ETL-Data-Warehouse
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=pipecraft
+Group=pipecraft
+WorkingDirectory=/opt/pipecraft
+EnvironmentFile=/etc/pipecraft/pipecraft.env
+ExecStart=/opt/pipecraft/.venv/bin/python -m backend.worker.runner --poll-interval 2.0
+
+# Process supervision & graceful shutdown
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=90
+
+# Logging (stdout/stderr -> systemd journal / CloudWatch agent)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pipecraft-worker
+
+# Least-privilege filesystem & kernel hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/pipecraft/data /opt/pipecraft/logs
+
+[Install]
+WantedBy=multi-user.target
