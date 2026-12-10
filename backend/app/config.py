@@ -15,6 +15,10 @@ from config.settings import PROJECT_ROOT
 
 MIN_JWT_SECRET_LENGTH = 32
 DEFAULT_TRUSTED_PROXIES: tuple[str, ...] = ("127.0.0.1", "::1")
+VALID_LOG_FORMATS: frozenset[str] = frozenset({"json", "text"})
+VALID_LOG_LEVELS: frozenset[str] = frozenset(
+    {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+)
 KNOWN_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
     {
         "change-me-to-a-long-random-secret-in-production",
@@ -65,6 +69,11 @@ class BackendSettings:
     rate_limit_job_requests: int = 10
     rate_limit_read_requests: int = 120
     rate_limit_max_keys: int = 10000
+    log_format: str = "json"
+    log_level: str = "INFO"
+    request_id_header: str = "X-Request-ID"
+    request_logging_enabled: bool = True
+    health_probe_log_enabled: bool = False
 
     def __post_init__(self) -> None:
         positive_fields = (
@@ -86,6 +95,17 @@ class BackendSettings:
                 raise ValueError(
                     f"Invalid TRUSTED_PROXIES entry '{entry}'. Must be a valid IP or CIDR."
                 ) from exc
+
+        if self.log_format not in VALID_LOG_FORMATS:
+            raise ValueError(
+                f"Invalid LOG_FORMAT '{self.log_format}'. Expected 'json' or 'text'."
+            )
+        if self.log_level not in VALID_LOG_LEVELS:
+            raise ValueError(
+                f"Invalid LOG_LEVEL '{self.log_level}'. Expected one of {sorted(VALID_LOG_LEVELS)}."
+            )
+        if not self.request_id_header or any(c.isspace() for c in self.request_id_header):
+            raise ValueError("REQUEST_ID_HEADER must be a non-empty header name without spaces.")
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "BackendSettings":
@@ -168,6 +188,17 @@ class BackendSettings:
             rate_limit_max_keys=_parse_positive_int_env(
                 os.getenv("RATE_LIMIT_MAX_KEYS", "10000"),
                 "RATE_LIMIT_MAX_KEYS",
+            ),
+            log_format=os.getenv("LOG_FORMAT", "json").strip().lower(),
+            log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
+            request_id_header=os.getenv("REQUEST_ID_HEADER", "X-Request-ID").strip(),
+            request_logging_enabled=_parse_bool_env(
+                os.getenv("REQUEST_LOGGING_ENABLED", "true"),
+                "REQUEST_LOGGING_ENABLED",
+            ),
+            health_probe_log_enabled=_parse_bool_env(
+                os.getenv("HEALTH_PROBE_LOG_ENABLED", "false"),
+                "HEALTH_PROBE_LOG_ENABLED",
             ),
         )
 
