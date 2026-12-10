@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from backend.app.config import BackendSettings, get_backend_settings
 from backend.app.dependencies import _singleton_postgres_repo
-from backend.app.routers import auth, datasets, health, jobs, projects, quality, warehouse
+from backend.app.routers import auth, analytics, datasets, health, jobs, projects, quality, warehouse
 
 
 def create_app(settings_override: BackendSettings | None = None) -> FastAPI:
@@ -55,6 +55,7 @@ def create_app(settings_override: BackendSettings | None = None) -> FastAPI:
     app.include_router(jobs.router, prefix=api_prefix)
     app.include_router(warehouse.router, prefix=api_prefix)
     app.include_router(quality.router, prefix=api_prefix)
+    app.include_router(analytics.router, prefix=api_prefix)
 
     return app
 

@@ -39,6 +39,10 @@ class QualityUnavailableError(RuntimeError):
     """Raised when data quality inspection is requested without PostgreSQL persistence."""
 
 
+class AnalyticsUnavailableError(RuntimeError):
+    """Raised when analytics queries are requested without PostgreSQL persistence."""
+
+
 @dataclass
 class WarehousePage:
     items: list[Any]
@@ -299,6 +303,17 @@ class PlatformRepository(Protocol):
     def get_quarantine_artifact_key(
         self, workspace_id: int, project_id: int, run_id: int, source_name: str
     ) -> str | None: ...
+
+    def get_project_analytics(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        order_status: str | None = None,
+        top_limit: int = 10,
+    ) -> Any: ...
 
 
 class InMemoryPlatformRepository:
@@ -763,6 +778,20 @@ class InMemoryPlatformRepository:
     ) -> str | None:
         raise QualityUnavailableError(
             "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_project_analytics(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        order_status: str | None = None,
+        top_limit: int = 10,
+    ) -> Any:
+        raise AnalyticsUnavailableError(
+            "PostgreSQL platform persistence is required to view retail analytics."
         )
 
 

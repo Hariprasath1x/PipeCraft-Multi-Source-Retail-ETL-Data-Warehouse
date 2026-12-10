@@ -256,3 +256,60 @@ export interface PaginatedRejectedRecords {
   page_size: number
   total_pages: number
 }
+
+export interface AnalyticsKpis {
+  total_orders: number
+  total_order_items: number
+  total_units_sold: number
+  gross_revenue: number
+  total_discounts: number
+  total_net_revenue: number
+  avg_order_value: number
+}
+
+export interface MonthlyTrendPoint {
+  sales_month: string
+  total_orders: number
+  total_order_items: number
+  total_units_sold: number
+  monthly_net_revenue: number
+  monthly_discounts: number
+}
+
+export interface TopProductAnalytics {
+  product_id: number
+  title: string
+  category: string
+  brand: string
+  order_count: number
+  units_sold: number
+  net_revenue: number
+  avg_selling_price: number
+}
+
+export interface CategoryPerformanceItem {
+  category: string
+  active_products: number
+  total_orders: number
+  total_units_sold: number
+  total_discounts: number
+  net_revenue: number
+  revenue_share_pct: number
+}
+
+export interface CustomerSegmentItem {
+  segment: string
+  customer_count: number
+  total_orders: number
+  total_units_sold: number
+  net_revenue: number
+  avg_order_value: number
+}
+
+export interface AnalyticsOverviewResponse {
+  kpis: AnalyticsKpis
+  monthly_trend: MonthlyTrendPoint[]
+  top_products: TopProductAnalytics[]
+  category_performance: CategoryPerformanceItem[]
+  customer_segments: CustomerSegmentItem[]
+}

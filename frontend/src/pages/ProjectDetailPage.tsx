@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { projectsApi } from '../api/client'
 import { DEV_PREVIEW_PROJECTS } from '../api/fixtures'
+import { AnalyticsDashboardPanel } from '../components/analytics/AnalyticsDashboardPanel'
 import { DatasetManager } from '../components/datasets/DatasetManager'
 import { JobRunsPanel } from '../components/jobs/JobRunsPanel'
 import { DataQualityPanel } from '../components/quality/DataQualityPanel'
@@ -134,6 +135,8 @@ export function ProjectDetailPage() {
         <DataQualityPanel projectId={project.project_id} />
       ) : activeTab === 'warehouse' ? (
         <WarehouseExplorerPanel projectId={project.project_id} />
+      ) : activeTab === 'analytics' ? (
+        <AnalyticsDashboardPanel projectId={project.project_id} />
       ) : (
         <EmptyState
           title={`${currentTab.label} — Ready for Backend Integration`}

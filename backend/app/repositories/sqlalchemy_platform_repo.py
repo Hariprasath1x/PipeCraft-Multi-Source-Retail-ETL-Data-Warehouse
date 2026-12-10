@@ -10,12 +10,14 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Date,
     DateTime,
     Integer,
     MetaData,
     String,
     Table,
     Text,
+    cast,
     func,
     insert,
     or_,
@@ -37,6 +39,14 @@ from backend.app.repositories.platform_repo import (
     ProjectRecord,
     UserRecord,
     WarehousePage,
+)
+from backend.app.schemas.analytics import (
+    AnalyticsKpis,
+    AnalyticsOverviewResponse,
+    CategoryPerformanceItem,
+    CustomerSegmentItem,
+    MonthlyTrendPoint,
+    TopProductAnalytics,
 )
 from backend.app.schemas.datasets import ColumnProfile, DatasetStatus
 from backend.app.schemas.projects import JobStatus
@@ -1148,3 +1158,204 @@ class SqlAlchemyPlatformRepository:
         )
         with self._engine.connect() as conn:
             return conn.execute(stmt).scalar_one_or_none()
+
+    def get_project_analytics(
+        self,
+        workspace_id: int,
+        project_id: int,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        order_status: str | None = None,
+        top_limit: int = 10,
+    ) -> AnalyticsOverviewResponse:
+        fs = fact_sales_table
+        dp = dim_products_table
+        dc = dim_customers_table
+
+        conditions: list[Any] = [
+            fs.c.workspace_id == workspace_id,
+            fs.c.project_id == project_id,
+        ]
+        if date_from is not None:
+            conditions.append(fs.c.order_date >= date_from)
+        if date_to is not None:
+            conditions.append(fs.c.order_date <= date_to)
+        if order_status and order_status.strip():
+            conditions.append(fs.c.order_status == order_status.strip())
+
+        distinct_orders = func.count(func.distinct(fs.c.order_id))
+        gross_rev_expr = func.coalesce(func.sum(fs.c.quantity * fs.c.unit_price), 0)
+        discount_expr = func.coalesce(func.sum(fs.c.discount_amount), 0)
+        net_rev_expr = func.coalesce(func.sum(fs.c.net_amount), 0)
+        units_expr = func.coalesce(func.sum(fs.c.quantity), 0)
+
+        kpi_stmt = select(
+            distinct_orders.label("total_orders"),
+            func.count().label("total_order_items"),
+            units_expr.label("total_units_sold"),
+            gross_rev_expr.label("gross_revenue"),
+            discount_expr.label("total_discounts"),
+            net_rev_expr.label("total_net_revenue"),
+        ).where(*conditions)
+
+        month_col = cast(func.date_trunc("month", fs.c.order_date), Date).label("sales_month")
+        trend_stmt = (
+            select(
+                month_col,
+                distinct_orders.label("total_orders"),
+                func.count().label("total_order_items"),
+                units_expr.label("total_units_sold"),
+                net_rev_expr.label("monthly_net_revenue"),
+                discount_expr.label("monthly_discounts"),
+            )
+            .where(*conditions)
+            .group_by(month_col)
+            .order_by(month_col.asc())
+        )
+
+        prod_join = fs.join(
+            dp,
+            (fs.c.workspace_id == dp.c.workspace_id)
+            & (fs.c.project_id == dp.c.project_id)
+            & (fs.c.product_key == dp.c.product_key),
+        )
+        top_prod_stmt = (
+            select(
+                dp.c.product_id,
+                dp.c.title,
+                dp.c.category,
+                dp.c.brand,
+                distinct_orders.label("order_count"),
+                units_expr.label("units_sold"),
+                net_rev_expr.label("net_revenue"),
+                func.coalesce(func.avg(fs.c.unit_price), 0).label("avg_selling_price"),
+            )
+            .select_from(prod_join)
+            .where(*conditions)
+            .group_by(dp.c.product_id, dp.c.title, dp.c.category, dp.c.brand)
+            .order_by(net_rev_expr.desc(), units_expr.desc(), dp.c.product_id.asc())
+            .limit(top_limit)
+        )
+
+        cat_stmt = (
+            select(
+                dp.c.category,
+                func.count(func.distinct(dp.c.product_key)).label("active_products"),
+                distinct_orders.label("total_orders"),
+                units_expr.label("total_units_sold"),
+                discount_expr.label("total_discounts"),
+                net_rev_expr.label("net_revenue"),
+            )
+            .select_from(prod_join)
+            .where(*conditions)
+            .group_by(dp.c.category)
+            .order_by(net_rev_expr.desc(), dp.c.category.asc())
+        )
+
+        cust_join = fs.join(
+            dc,
+            (fs.c.workspace_id == dc.c.workspace_id)
+            & (fs.c.project_id == dc.c.project_id)
+            & (fs.c.customer_key == dc.c.customer_key),
+        )
+        segment_expr = func.coalesce(dc.c.segment, "Unassigned").label("segment")
+        seg_stmt = (
+            select(
+                segment_expr,
+                func.count(func.distinct(dc.c.customer_key)).label("customer_count"),
+                distinct_orders.label("total_orders"),
+                units_expr.label("total_units_sold"),
+                net_rev_expr.label("net_revenue"),
+            )
+            .select_from(cust_join)
+            .where(*conditions)
+            .group_by(segment_expr)
+            .order_by(net_rev_expr.desc(), segment_expr.asc())
+        )
+
+        with self._engine.connect() as conn:
+            kpi_row = conn.execute(kpi_stmt).one()
+            trend_rows = conn.execute(trend_stmt).all()
+            prod_rows = conn.execute(top_prod_stmt).all()
+            cat_rows = conn.execute(cat_stmt).all()
+            seg_rows = conn.execute(seg_stmt).all()
+
+        total_orders = int(kpi_row.total_orders)
+        total_net_rev = round(float(kpi_row.total_net_revenue), 2)
+        aov = round(total_net_rev / total_orders, 2) if total_orders > 0 else 0.0
+
+        kpis = AnalyticsKpis(
+            total_orders=total_orders,
+            total_order_items=int(kpi_row.total_order_items),
+            total_units_sold=int(kpi_row.total_units_sold),
+            gross_revenue=round(float(kpi_row.gross_revenue), 2),
+            total_discounts=round(float(kpi_row.total_discounts), 2),
+            total_net_revenue=total_net_rev,
+            avg_order_value=aov,
+        )
+
+        monthly_trend = [
+            MonthlyTrendPoint(
+                sales_month=r.sales_month,
+                total_orders=int(r.total_orders),
+                total_order_items=int(r.total_order_items),
+                total_units_sold=int(r.total_units_sold),
+                monthly_net_revenue=round(float(r.monthly_net_revenue), 2),
+                monthly_discounts=round(float(r.monthly_discounts), 2),
+            )
+            for r in trend_rows
+        ]
+
+        top_products = [
+            TopProductAnalytics(
+                product_id=int(r.product_id),
+                title=str(r.title),
+                category=str(r.category),
+                brand=str(r.brand),
+                order_count=int(r.order_count),
+                units_sold=int(r.units_sold),
+                net_revenue=round(float(r.net_revenue), 2),
+                avg_selling_price=round(float(r.avg_selling_price), 2),
+            )
+            for r in prod_rows
+        ]
+
+        cat_total_rev = sum(float(r.net_revenue) for r in cat_rows)
+        category_performance = [
+            CategoryPerformanceItem(
+                category=str(r.category),
+                active_products=int(r.active_products),
+                total_orders=int(r.total_orders),
+                total_units_sold=int(r.total_units_sold),
+                total_discounts=round(float(r.total_discounts), 2),
+                net_revenue=round(float(r.net_revenue), 2),
+                revenue_share_pct=round((100.0 * float(r.net_revenue) / cat_total_rev), 2)
+                if cat_total_rev > 0
+                else 0.0,
+            )
+            for r in cat_rows
+        ]
+
+        customer_segments = []
+        for r in seg_rows:
+            seg_orders = int(r.total_orders)
+            seg_rev = round(float(r.net_revenue), 2)
+            customer_segments.append(
+                CustomerSegmentItem(
+                    segment=str(r.segment),
+                    customer_count=int(r.customer_count),
+                    total_orders=seg_orders,
+                    total_units_sold=int(r.total_units_sold),
+                    net_revenue=seg_rev,
+                    avg_order_value=round(seg_rev / seg_orders, 2) if seg_orders > 0 else 0.0,
+                )
+            )
+
+        return AnalyticsOverviewResponse(
+            kpis=kpis,
+            monthly_trend=monthly_trend,
+            top_products=top_products,
+            category_performance=category_performance,
+            customer_segments=customer_segments,
+        )

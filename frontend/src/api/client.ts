@@ -1,4 +1,5 @@
 import type {
+  AnalyticsOverviewResponse,
   AuthResponse,
   ColumnMappingResponse,
   CreateProjectRequest,
@@ -292,4 +293,19 @@ export const qualityApi = {
     }
     return await res.blob()
   },
+}
+
+export const analyticsApi = {
+  overview: (
+    projectId: number,
+    params: {
+      date_from?: string
+      date_to?: string
+      order_status?: string
+      top_limit?: number
+    } = {},
+  ) =>
+    request<AnalyticsOverviewResponse>(
+      `/projects/${projectId}/analytics/overview${buildQuery(params)}`,
+    ),
 }
