@@ -35,6 +35,10 @@ class WarehouseUnavailableError(RuntimeError):
     """Raised when warehouse exploration is requested without PostgreSQL persistence."""
 
 
+class QualityUnavailableError(RuntimeError):
+    """Raised when data quality inspection is requested without PostgreSQL persistence."""
+
+
 @dataclass
 class WarehousePage:
     items: list[Any]
@@ -272,6 +276,29 @@ class PlatformRepository(Protocol):
         sort_by: str = "order_date",
         sort_dir: str = "desc",
     ) -> WarehousePage: ...
+
+    def list_quality_runs(
+        self, workspace_id: int, project_id: int, limit: int = 20
+    ) -> list[Any]: ...
+
+    def get_quality_run(
+        self, workspace_id: int, project_id: int, run_id: int
+    ) -> Any | None: ...
+
+    def list_rejected_records(
+        self,
+        workspace_id: int,
+        project_id: int,
+        run_id: int,
+        *,
+        source_name: str | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> WarehousePage: ...
+
+    def get_quarantine_artifact_key(
+        self, workspace_id: int, project_id: int, run_id: int, source_name: str
+    ) -> str | None: ...
 
 
 class InMemoryPlatformRepository:
@@ -598,6 +625,41 @@ class InMemoryPlatformRepository:
             "PostgreSQL platform persistence is required to explore warehouse data."
         )
 
+    def list_quality_runs(
+        self, workspace_id: int, project_id: int, limit: int = 20
+    ) -> list[Any]:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_quality_run(
+        self, workspace_id: int, project_id: int, run_id: int
+    ) -> Any | None:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def list_rejected_records(
+        self,
+        workspace_id: int,
+        project_id: int,
+        run_id: int,
+        *,
+        source_name: str | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> WarehousePage:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_quarantine_artifact_key(
+        self, workspace_id: int, project_id: int, run_id: int, source_name: str
+    ) -> str | None:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
     def list_warehouse_customers(
         self,
         workspace_id: int,
@@ -613,6 +675,41 @@ class InMemoryPlatformRepository:
     ) -> WarehousePage:
         raise WarehouseUnavailableError(
             "PostgreSQL platform persistence is required to explore warehouse data."
+        )
+
+    def list_quality_runs(
+        self, workspace_id: int, project_id: int, limit: int = 20
+    ) -> list[Any]:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_quality_run(
+        self, workspace_id: int, project_id: int, run_id: int
+    ) -> Any | None:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def list_rejected_records(
+        self,
+        workspace_id: int,
+        project_id: int,
+        run_id: int,
+        *,
+        source_name: str | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> WarehousePage:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_quarantine_artifact_key(
+        self, workspace_id: int, project_id: int, run_id: int, source_name: str
+    ) -> str | None:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
         )
 
     def list_warehouse_sales(
@@ -631,6 +728,41 @@ class InMemoryPlatformRepository:
     ) -> WarehousePage:
         raise WarehouseUnavailableError(
             "PostgreSQL platform persistence is required to explore warehouse data."
+        )
+
+    def list_quality_runs(
+        self, workspace_id: int, project_id: int, limit: int = 20
+    ) -> list[Any]:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_quality_run(
+        self, workspace_id: int, project_id: int, run_id: int
+    ) -> Any | None:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def list_rejected_records(
+        self,
+        workspace_id: int,
+        project_id: int,
+        run_id: int,
+        *,
+        source_name: str | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> WarehousePage:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
+        )
+
+    def get_quarantine_artifact_key(
+        self, workspace_id: int, project_id: int, run_id: int, source_name: str
+    ) -> str | None:
+        raise QualityUnavailableError(
+            "PostgreSQL platform persistence is required to inspect data quality."
         )
 
 

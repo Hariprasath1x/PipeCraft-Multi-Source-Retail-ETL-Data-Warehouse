@@ -213,3 +213,46 @@ export interface WarehouseSale {
   net_amount: number
   order_status: string
 }
+
+export type QualitySourceName = 'products' | 'customers' | 'orders'
+
+export interface QualitySourceSummary {
+  source_name: QualitySourceName
+  input_count: number
+  valid_count: number
+  rejected_count: number
+  rejection_rate_pct: number
+  rejection_summary: Record<string, number>
+  has_artifact: boolean
+}
+
+export interface QualityRunOverview {
+  run_id: number
+  run_code: string | null
+  run_mode: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  records_extracted: number
+  records_loaded: number
+  records_rejected: number
+  error_message: string | null
+  sources: QualitySourceSummary[]
+}
+
+export interface RejectedRecordItem {
+  rejected_id: number
+  source_name: QualitySourceName
+  row_number: number
+  raw_record: Record<string, unknown>
+  rejection_reasons: string[]
+  created_at: string
+}
+
+export interface PaginatedRejectedRecords {
+  items: RejectedRecordItem[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+}

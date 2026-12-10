@@ -76,6 +76,14 @@ def _cleanup_workspace_data(engine, workspace_ids: list[int]) -> None:
                 {"ws_id": ws_id},
             )
             conn.execute(
+                text("DELETE FROM platform.etl_rejected_records WHERE workspace_id = :ws_id"),
+                {"ws_id": ws_id},
+            )
+            conn.execute(
+                text("DELETE FROM platform.etl_run_source_quality WHERE workspace_id = :ws_id"),
+                {"ws_id": ws_id},
+            )
+            conn.execute(
                 text("DELETE FROM platform.etl_jobs WHERE workspace_id = :ws_id"),
                 {"ws_id": ws_id},
             )

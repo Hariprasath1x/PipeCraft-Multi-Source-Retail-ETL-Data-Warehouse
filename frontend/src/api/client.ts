@@ -9,8 +9,11 @@ import type {
   DatasetType,
   Job,
   LoginRequest,
+  PaginatedRejectedRecords,
   PaginatedWarehouseResponse,
   Project,
+  QualityRunOverview,
+  QualitySourceName,
   RegisterRequest,
   SortDir,
   UploadUrlResponse,
@@ -251,4 +254,42 @@ export const warehouseApi = {
     request<PaginatedWarehouseResponse<WarehouseSale>>(
       `/projects/${projectId}/warehouse/sales${buildQuery(params)}`,
     ),
+}
+
+export const qualityApi = {
+  listRuns: (projectId: number, limit = 20) =>
+    request<QualityRunOverview[]>(`/projects/${projectId}/quality/runs${buildQuery({ limit })}`),
+  getRun: (projectId: number, runId: number) =>
+    request<QualityRunOverview>(`/projects/${projectId}/quality/runs/${runId}`),
+  listRejected: (
+    projectId: number,
+    runId: number,
+    params: {
+      source_name?: QualitySourceName | ''
+      page?: number
+      page_size?: number
+    } = {},
+  ) =>
+    request<PaginatedRejectedRecords>(
+      `/projects/${projectId}/quality/runs/${runId}/rejected${buildQuery(params)}`,
+    ),
+  downloadCsv: async (
+    projectId: number,
+    runId: number,
+    sourceName: QualitySourceName,
+  ): Promise<Blob> => {
+    const token = getStoredToken()
+    const headers = new Headers()
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`)
+    }
+    const res = await fetch(
+      `${API_BASE_URL}/projects/${projectId}/quality/runs/${runId}/download?source_name=${encodeURIComponent(sourceName)}`,
+      { headers },
+    )
+    if (!res.ok) {
+      throw new ApiClientError(res.status, `Download failed with status ${res.status}`)
+    }
+    return await res.blob()
+  },
 }

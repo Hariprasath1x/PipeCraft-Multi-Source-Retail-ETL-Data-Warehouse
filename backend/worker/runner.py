@@ -511,6 +511,8 @@ def process_job(
         heartbeat_interval_seconds=config.heartbeat_interval_seconds,
         claim_token=job.claim_token,
         claim_generation=job.claim_generation,
+        persist_quality_details=True,
+        quarantine_storage=storage,
     )
 
     try:

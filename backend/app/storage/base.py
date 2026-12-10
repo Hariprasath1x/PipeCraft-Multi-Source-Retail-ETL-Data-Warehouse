@@ -23,6 +23,19 @@ class StorageBackend(ABC):
         """Generate a safe UUID-based storage key (never uses user-provided filenames)."""
         return f"workspaces/{workspace_id}/projects/{project_id}/datasets/{uuid4().hex}.csv"
 
+    @staticmethod
+    def build_quarantine_storage_key(
+        workspace_id: int,
+        project_id: int,
+        run_code: str,
+        source_name: str,
+    ) -> str:
+        """Generate a project-scoped storage key for rejected-record CSV artifacts."""
+        return (
+            f"workspaces/{workspace_id}/projects/{project_id}"
+            f"/quarantine/{run_code}/{source_name}_rejected.csv"
+        )
+
     @abstractmethod
     def put_bytes(self, storage_key: str, data: bytes) -> StoredObjectInfo:
         """Persist raw bytes under `storage_key`."""

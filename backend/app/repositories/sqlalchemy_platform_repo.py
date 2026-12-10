@@ -40,10 +40,19 @@ from backend.app.repositories.platform_repo import (
 )
 from backend.app.schemas.datasets import ColumnProfile, DatasetStatus
 from backend.app.schemas.projects import JobStatus
+from backend.app.schemas.quality import (
+    QualityRunOverview,
+    QualitySourceSummary,
+    RejectedRecordItem,
+)
 from backend.app.schemas.warehouse import (
     WarehouseCustomerItem,
     WarehouseProductItem,
     WarehouseSaleItem,
+)
+from src.load.quality_loader import (
+    etl_rejected_records_table,
+    etl_run_source_quality_table,
 )
 from src.load.warehouse_loader import (
     dim_customers_table,
@@ -162,7 +171,15 @@ etl_pipeline_runs_table = Table(
     Column("run_id", BigInteger, primary_key=True),
     Column("workspace_id", BigInteger, nullable=False),
     Column("project_id", BigInteger, nullable=False),
-    Column("run_code", String(64), nullable=False),
+    Column("run_code", String(64)),
+    Column("run_mode", String(32), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(32), nullable=False),
+    Column("records_extracted", Integer, nullable=False, default=0),
+    Column("records_loaded", Integer, nullable=False, default=0),
+    Column("records_rejected", Integer, nullable=False, default=0),
+    Column("error_message", Text),
 )
 
 
@@ -506,7 +523,13 @@ class SqlAlchemyPlatformRepository:
                 status=record.status,
                 detected_columns_json=[c.model_dump() for c in record.detected_columns],
                 duplicate_columns_json=list(record.duplicate_columns),
-                sample_records_json=list(record.sample_records),
+                sample_records_json=[
+                    {
+                        k: (None if isinstance(v, float) and not math.isfinite(v) else v)
+                        for k, v in row.items()
+                    }
+                    for row in record.sample_records
+                ],
                 suggested_mapping_json=dict(record.suggested_mapping),
                 column_mapping_json=dict(record.column_mapping),
             )
@@ -981,3 +1004,147 @@ class SqlAlchemyPlatformRepository:
                 order_status=str(r.order_status),
             ),
         )
+
+    @staticmethod
+    def _build_quality_run_overview(
+        run_row: Any,
+        source_rows: list[Any],
+    ) -> QualityRunOverview:
+        sources: list[QualitySourceSummary] = []
+        for s in source_rows:
+            input_count = int(s.input_count)
+            rejected_count = int(s.rejected_count)
+            rate = round((100.0 * rejected_count / input_count), 2) if input_count > 0 else 0.0
+            sources.append(
+                QualitySourceSummary(
+                    source_name=s.source_name,
+                    input_count=input_count,
+                    valid_count=int(s.valid_count),
+                    rejected_count=rejected_count,
+                    rejection_rate_pct=rate,
+                    rejection_summary=dict(s.rejection_summary_json or {}),
+                    has_artifact=bool(s.quarantine_storage_key),
+                )
+            )
+        return QualityRunOverview(
+            run_id=int(run_row.run_id),
+            run_code=run_row.run_code,
+            run_mode=str(run_row.run_mode),
+            status=str(run_row.status),
+            started_at=run_row.started_at,
+            finished_at=run_row.finished_at,
+            records_extracted=int(run_row.records_extracted),
+            records_loaded=int(run_row.records_loaded),
+            records_rejected=int(run_row.records_rejected),
+            error_message=run_row.error_message,
+            sources=sources,
+        )
+
+    def list_quality_runs(
+        self, workspace_id: int, project_id: int, limit: int = 20
+    ) -> list[QualityRunOverview]:
+        runs_stmt = (
+            select(etl_pipeline_runs_table)
+            .where(
+                etl_pipeline_runs_table.c.workspace_id == workspace_id,
+                etl_pipeline_runs_table.c.project_id == project_id,
+            )
+            .order_by(etl_pipeline_runs_table.c.run_id.desc())
+            .limit(limit)
+        )
+        with self._engine.connect() as conn:
+            run_rows = conn.execute(runs_stmt).all()
+            if not run_rows:
+                return []
+            run_ids = [int(r.run_id) for r in run_rows]
+            src_stmt = (
+                select(etl_run_source_quality_table)
+                .where(
+                    etl_run_source_quality_table.c.workspace_id == workspace_id,
+                    etl_run_source_quality_table.c.project_id == project_id,
+                    etl_run_source_quality_table.c.run_id.in_(run_ids),
+                )
+                .order_by(etl_run_source_quality_table.c.quality_id.asc())
+            )
+            src_rows = conn.execute(src_stmt).all()
+
+        by_run: dict[int, list[Any]] = {}
+        for s in src_rows:
+            by_run.setdefault(int(s.run_id), []).append(s)
+        return [self._build_quality_run_overview(r, by_run.get(int(r.run_id), [])) for r in run_rows]
+
+    def get_quality_run(
+        self, workspace_id: int, project_id: int, run_id: int
+    ) -> QualityRunOverview | None:
+        run_stmt = select(etl_pipeline_runs_table).where(
+            etl_pipeline_runs_table.c.workspace_id == workspace_id,
+            etl_pipeline_runs_table.c.project_id == project_id,
+            etl_pipeline_runs_table.c.run_id == run_id,
+        )
+        src_stmt = (
+            select(etl_run_source_quality_table)
+            .where(
+                etl_run_source_quality_table.c.workspace_id == workspace_id,
+                etl_run_source_quality_table.c.project_id == project_id,
+                etl_run_source_quality_table.c.run_id == run_id,
+            )
+            .order_by(etl_run_source_quality_table.c.quality_id.asc())
+        )
+        with self._engine.connect() as conn:
+            run_row = conn.execute(run_stmt).fetchone()
+            if run_row is None:
+                return None
+            src_rows = conn.execute(src_stmt).all()
+        return self._build_quality_run_overview(run_row, list(src_rows))
+
+    def list_rejected_records(
+        self,
+        workspace_id: int,
+        project_id: int,
+        run_id: int,
+        *,
+        source_name: str | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> WarehousePage:
+        rr = etl_rejected_records_table
+        conditions: list[Any] = [
+            rr.c.workspace_id == workspace_id,
+            rr.c.project_id == project_id,
+            rr.c.run_id == run_id,
+        ]
+        if source_name and source_name.strip():
+            conditions.append(rr.c.source_name == source_name.strip())
+
+        count_stmt = select(func.count()).select_from(rr).where(*conditions)
+        data_stmt = (
+            select(rr)
+            .where(*conditions)
+            .order_by(rr.c.source_name.asc(), rr.c.row_number.asc(), rr.c.rejected_id.asc())
+        )
+        return self._paginate_warehouse_query(
+            data_stmt,
+            count_stmt,
+            page,
+            page_size,
+            lambda r: RejectedRecordItem(
+                rejected_id=int(r.rejected_id),
+                source_name=r.source_name,
+                row_number=int(r.row_number),
+                raw_record=dict(r.raw_record_json or {}),
+                rejection_reasons=list(r.rejection_reasons_json or []),
+                created_at=r.created_at,
+            ),
+        )
+
+    def get_quarantine_artifact_key(
+        self, workspace_id: int, project_id: int, run_id: int, source_name: str
+    ) -> str | None:
+        stmt = select(etl_run_source_quality_table.c.quarantine_storage_key).where(
+            etl_run_source_quality_table.c.workspace_id == workspace_id,
+            etl_run_source_quality_table.c.project_id == project_id,
+            etl_run_source_quality_table.c.run_id == run_id,
+            etl_run_source_quality_table.c.source_name == source_name,
+        )
+        with self._engine.connect() as conn:
+            return conn.execute(stmt).scalar_one_or_none()

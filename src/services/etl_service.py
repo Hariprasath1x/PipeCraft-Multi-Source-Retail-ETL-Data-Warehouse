@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -39,6 +39,7 @@ from src.load.metadata_loader import (
     update_job_stage,
     upsert_watermark,
 )
+from src.load.quality_loader import persist_run_quality, upload_quarantine_artifacts
 from src.load.staging_loader import load_staging_tables
 from src.load.warehouse_loader import (
     filter_incremental_records,
@@ -162,6 +163,8 @@ class ETLExecutionRequest:
     stage_callback: Callable[[str], None] | None = None
     claim_token: str | None = None
     claim_generation: int | None = None
+    persist_quality_details: bool = False
+    quarantine_storage: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +301,8 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
     heartbeat: _LeaseHeartbeatThread | None = None
     tx1_committed = False
     tx2_attempted = False
+    batch = None
+    quarantine_keys: dict[str, str | None] = {}
 
     def _notify_stage(stage: str) -> None:
         if request.stage_callback:
@@ -421,6 +426,14 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             "orders": batch.orders.rejected_count,
         }
         quarantine_paths = batch.quarantine_paths
+        if request.persist_quality_details and request.quarantine_storage is not None:
+            quarantine_keys = upload_quarantine_artifacts(
+                batch,
+                workspace_id=request.workspace_id,
+                project_id=request.project_id,
+                run_code=run_code,
+                storage=request.quarantine_storage,
+            )
         heartbeat.raise_if_failed()
 
         # Stop periodic heartbeat cleanly before entering TX 2 (which locks lease FOR SHARE)
@@ -525,6 +538,16 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                     claim_token=request.claim_token,
                     claim_generation=request.claim_generation,
                 )
+            if request.persist_quality_details and batch is not None:
+                persist_run_quality(
+                    load_conn,
+                    workspace_id=request.workspace_id,
+                    project_id=request.project_id,
+                    run_id=db_run_id,
+                    job_id=request.job_id,
+                    batch=batch,
+                    quarantine_keys=quarantine_keys,
+                )
             release_project_lease(load_conn, lease)
 
         _notify_stage("completed")
@@ -624,6 +647,16 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                         error_message=str(exc),
                         claim_token=request.claim_token,
                         claim_generation=request.claim_generation,
+                    )
+                if request.persist_quality_details and batch is not None:
+                    persist_run_quality(
+                        fail_conn,
+                        workspace_id=request.workspace_id,
+                        project_id=request.project_id,
+                        run_id=db_run_id,
+                        job_id=request.job_id,
+                        batch=batch,
+                        quarantine_keys=quarantine_keys,
                     )
                 if lease is not None:
                     release_project_lease(fail_conn, lease)
