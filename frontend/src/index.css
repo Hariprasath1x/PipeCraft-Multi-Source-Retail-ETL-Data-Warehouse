@@ -19,19 +19,21 @@ html[data-theme="dark"] {
 }
 
 html[data-theme="light"] {
-  --bg-app: #F5F7FA;
+  --bg-app: #F6F8F7;
   --bg-surface: #FFFFFF;
-  --bg-surface-secondary: #F8FAFC;
-  --text-primary: #172033;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
-  --border-default: #E2E8F0;
-  --accent-primary: #2563EB;
-  --status-success: #15803D;
-  --status-warning: #B45309;
-  --status-error: #B91C1C;
-  --chart-grid: #E2E8F0;
-  --chart-text: #475569;
+  --bg-surface-secondary: #EDF2EF;
+  --text-primary: #26332C;
+  --text-secondary: #526158;
+  --text-muted: #65736B;
+  --border-default: #E2E9E4;
+  --accent-primary: #477B61;
+  --accent-secondary: #4D709D;
+  --accent-tertiary: #78669A;
+  --status-success: #477B61;
+  --status-warning: #A87936;
+  --status-error: #B65B5B;
+  --chart-grid: #E2E9E4;
+  --chart-text: #526158;
 }
 
 @layer base {
