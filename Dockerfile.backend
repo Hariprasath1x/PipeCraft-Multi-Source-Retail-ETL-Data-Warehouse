@@ -14,6 +14,7 @@ COPY config ./config
 COPY sql ./sql
 
 RUN useradd --create-home --shell /bin/bash appuser \
+    && mkdir -p /app/data/uploads \
     && chown -R appuser:appuser /app
 USER appuser
 
