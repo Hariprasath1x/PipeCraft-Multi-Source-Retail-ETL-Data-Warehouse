@@ -23,7 +23,7 @@ export function StatCard({
   tone = 'neutral',
 }: StatCardProps) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-slate-400">{label}</p>

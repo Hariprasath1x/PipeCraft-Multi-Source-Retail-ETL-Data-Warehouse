@@ -34,9 +34,9 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/60">
+    <div className="overflow-x-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
       <table className="min-w-full divide-y divide-slate-800 text-left text-sm">
-        <thead className="bg-slate-900/90 text-xs font-semibold uppercase tracking-wider text-slate-400">
+        <thead className="bg-[var(--bg-surface-secondary)] text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
           <tr>
             {columns.map((col) => (
               <th key={col.key} className={`px-4 py-3 ${col.className ?? ''}`}>

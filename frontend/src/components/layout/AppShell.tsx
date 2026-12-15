@@ -75,7 +75,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
 
       <div className="border-t border-slate-800 pt-4 px-2">
-        <div className="rounded-lg bg-slate-950/70 p-3">
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-secondary)] p-3">
           <p className="truncate text-xs font-semibold text-slate-200">
             {user?.full_name ?? 'Guest'}
           </p>

@@ -154,7 +154,7 @@ export function DashboardPage() {
                     fontSize: '12px',
                   }}
                 />
-                <Bar dataKey="Accepted" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Accepted" fill="var(--accent-primary)" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="Rejected" fill="#fb7185" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>

@@ -279,7 +279,7 @@ export function AnalyticsDashboardPanel({ projectId }: { projectId: number }) {
                       type="monotone"
                       dataKey="monthly_net_revenue"
                       name="Net Revenue (INR)"
-                      stroke="#38bdf8"
+                      stroke="var(--accent-primary)"
                       strokeWidth={2}
                       dot={{ r: 3 }}
                     />
