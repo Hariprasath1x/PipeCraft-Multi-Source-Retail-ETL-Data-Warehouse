@@ -9,28 +9,40 @@
 
 /* Light theme semantic overrides */
 html[data-theme="light"] body,
-html[data-theme="light"] .bg-slate-950 {
+html[data-theme="light"] .bg-slate-950,
+html[data-theme="light"] .bg-slate-950\/60,
+html[data-theme="light"] .bg-slate-950\/40 {
   background-color: #f8fafc;
   color: #0f172a;
 }
 
 html[data-theme="light"] .bg-slate-900,
-html[data-theme="light"] .bg-slate-900\/80 {
+html[data-theme="light"] .bg-slate-900\/80,
+html[data-theme="light"] .bg-slate-900\/50,
+html[data-theme="light"] .bg-slate-900\/40 {
   background-color: #ffffff;
 }
 
-html[data-theme="light"] .bg-slate-900\/60 {
+html[data-theme="light"] .bg-slate-900\/60,
+html[data-theme="light"] .bg-slate-800,
+html[data-theme="light"] .bg-slate-800\/60,
+html[data-theme="light"] .bg-slate-800\/50,
+html[data-theme="light"] .bg-slate-800\/40 {
   background-color: #f1f5f9;
 }
 
-html[data-theme="light"] .border-slate-800 {
+html[data-theme="light"] .border-slate-800,
+html[data-theme="light"] .border-slate-800\/60,
+html[data-theme="light"] .border-slate-700 {
   border-color: #e2e8f0;
 }
 
-html[data-theme="light"] .text-white {
-  color: #0f172a;
+html[data-theme="light"] .divide-slate-800 > :not(:last-child),
+html[data-theme="light"] .divide-slate-800\/60 > :not(:last-child) {
+  border-color: #e2e8f0;
 }
 
+html[data-theme="light"] .text-white,
 html[data-theme="light"] .text-slate-100 {
   color: #0f172a;
 }
@@ -47,11 +59,41 @@ html[data-theme="light"] .text-slate-400 {
   color: #475569;
 }
 
+html[data-theme="light"] .text-slate-500 {
+  color: #64748b;
+}
+
+html[data-theme="light"] .text-emerald-300 {
+  color: #047857;
+}
+
+html[data-theme="light"] .text-amber-300 {
+  color: #b45309;
+}
+
+html[data-theme="light"] .text-rose-300 {
+  color: #be123c;
+}
+
+html[data-theme="light"] .text-indigo-300,
+html[data-theme="light"] .text-indigo-400 {
+  color: #4338ca;
+}
+
 html[data-theme="light"] .hover\:bg-slate-800:hover,
-html[data-theme="light"] .hover\:bg-slate-800\/70:hover {
+html[data-theme="light"] .hover\:bg-slate-800\/70:hover,
+html[data-theme="light"] .hover\:bg-slate-800\/50:hover {
   background-color: #f1f5f9;
 }
 
 html[data-theme="light"] .hover\:text-white:hover {
   color: #0f172a;
+}
+
+html[data-theme="light"] .recharts-cartesian-grid line {
+  stroke: #e2e8f0;
+}
+
+html[data-theme="light"] .recharts-text {
+  fill: #475569;
 }
