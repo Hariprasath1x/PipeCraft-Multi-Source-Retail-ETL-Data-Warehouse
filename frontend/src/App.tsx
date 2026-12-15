@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/layout/AppShell'
 import { LoadingState } from './components/ui/StateViews'
 import { useAuth } from './context/AuthContext'
+import { ThemeProvider } from './context/ThemeContext'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
 import { AnalyticsPage } from './pages/AnalyticsPage'
@@ -35,7 +36,8 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
 
 export function App() {
   return (
-    <Routes>
+    <ThemeProvider>
+      <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
 
@@ -117,6 +119,7 @@ export function App() {
       />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </ThemeProvider>
   )
 }
 
