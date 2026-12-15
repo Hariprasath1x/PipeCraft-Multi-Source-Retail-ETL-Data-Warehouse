@@ -95,6 +95,7 @@ describe('PipelineRunsPage', () => {
     await waitFor(() => {
       expect(screen.getByDisplayValue('ui01-auth-proj')).toBeInTheDocument()
       expect(screen.getAllByText(/completed/i).length).toBeGreaterThan(0)
+      expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument()
     })
   })
 })

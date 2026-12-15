@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Activity, FolderKanban } from 'lucide-react'
 import { projectsApi } from '../api/client'
-import { AppShell } from '../components/layout/AppShell'
 import { JobRunsPanel } from '../components/jobs/JobRunsPanel'
 
 export function PipelineRunsPage() {
@@ -30,8 +29,8 @@ export function PipelineRunsPage() {
     projects?.find((p) => p.project_id === selectedProjectId) ?? projects?.[0] ?? null
 
   return (
-    <AppShell>
-      <div className="mb-6">
+    <div className="space-y-6">
+      <div>
         <h1 className="text-2xl font-semibold text-white">Pipeline Runs</h1>
         <p className="mt-1 text-sm text-slate-400">
           Monitor asynchronous ETL jobs, run statuses, and record counts across your projects.
@@ -103,6 +102,6 @@ export function PipelineRunsPage() {
           {activeProject && <JobRunsPanel projectId={activeProject.project_id} />}
         </div>
       )}
-    </AppShell>
+    </div>
   )
 }
