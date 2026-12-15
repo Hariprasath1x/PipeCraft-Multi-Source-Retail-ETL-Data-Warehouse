@@ -5,6 +5,7 @@ import { LoadingState } from './components/ui/StateViews'
 import { useAuth } from './context/AuthContext'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
+import { DataQualityPage } from './pages/DataQualityPage'
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage'
 import { PipelineRunsPage } from './pages/PipelineRunsPage'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
@@ -83,11 +84,7 @@ export function App() {
         path="/quality"
         element={
           <ProtectedRoute>
-            <ModulePlaceholderPage
-              title="Data Quality"
-              subtitle="Inspect validation summaries, rejection reasons, and quarantine CSVs."
-              phaseNote="Data quality metrics and quarantine downloads will be connected in Phase 4."
-            />
+            <DataQualityPage />
           </ProtectedRoute>
         }
       />
