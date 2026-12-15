@@ -6,6 +6,7 @@ import { useAuth } from './context/AuthContext'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage'
+import { PipelineRunsPage } from './pages/PipelineRunsPage'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { RegisterPage } from './pages/RegisterPage'
@@ -74,11 +75,7 @@ export function App() {
         path="/runs"
         element={
           <ProtectedRoute>
-            <ModulePlaceholderPage
-              title="Pipeline Runs"
-              subtitle="Track asynchronous worker jobs, stages, and execution logs."
-              phaseNote="Worker job management and live polling will be connected in Phase 3 & Phase 4."
-            />
+            <PipelineRunsPage />
           </ProtectedRoute>
         }
       />
