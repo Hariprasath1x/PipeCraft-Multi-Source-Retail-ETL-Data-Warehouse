@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage'
 import { DataQualityPage } from './pages/DataQualityPage'
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage'
 import { PipelineRunsPage } from './pages/PipelineRunsPage'
+import { WarehouseExplorerPage } from './pages/WarehouseExplorerPage'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { RegisterPage } from './pages/RegisterPage'
@@ -92,11 +93,7 @@ export function App() {
         path="/warehouse"
         element={
           <ProtectedRoute>
-            <ModulePlaceholderPage
-              title="Warehouse Explorer"
-              subtitle="Browse workspace-isolated dim_products, dim_customers, and fact_sales."
-              phaseNote="Paginated warehouse explorer endpoints will be connected in Phase 4."
-            />
+            <WarehouseExplorerPage />
           </ProtectedRoute>
         }
       />
