@@ -5,6 +5,49 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+UI_MODE=false
+TEST_DB_MODE=false
+
+usage() {
+    cat <<'EOF'
+Usage: ./start.sh [OPTIONS]
+
+Modes:
+  (no arguments)       Run the PipeCraft ETL CLI pipeline (default)
+  --ui                 Start FastAPI backend and Vite frontend in background
+  --ui --test-db       Start Web UI using isolated pipecraft_ui01 & data/ui01_uploads
+  -h, --help           Show this help message and exit
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --ui)
+            UI_MODE=true
+            shift
+            ;;
+        --test-db)
+            TEST_DB_MODE=true
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ "$TEST_DB_MODE" == true && "$UI_MODE" == false ]]; then
+    echo "ERROR: --test-db requires --ui." >&2
+    usage >&2
+    exit 2
+fi
+
 echo "=== PipeCraft Startup (macOS/Linux) ==="
 
 # 1. Locate a Python 3.13+ interpreter
@@ -84,7 +127,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 
 # 6. Verify required configuration keys and read-only PostgreSQL connectivity
-if ! "$VENV_DIR/bin/python" -c "
+DB_CHECK_ENV=()
+if [[ "$TEST_DB_MODE" == true ]]; then
+    DB_CHECK_ENV=(env "DB_NAME=pipecraft_ui01" "LOCAL_STORAGE_DIR=data/ui01_uploads")
+fi
+
+if ! ${DB_CHECK_ENV[@]+"${DB_CHECK_ENV[@]}"} "$VENV_DIR/bin/python" -c "
 from config.settings import get_settings
 from src.db.connection import verify_connection
 
@@ -97,25 +145,136 @@ info = verify_connection(use_test_db=False, settings=cfg)
 print(f\"PostgreSQL connected: database={info['database']}, user={info['user']}\")
 "; then
     echo "" >&2
-    echo "ERROR: Could not connect to PostgreSQL using settings in .env." >&2
+    echo "ERROR: Could not connect to PostgreSQL." >&2
     echo "Troubleshooting:" >&2
     echo "  - Verify PostgreSQL is running (e.g., pg_isready)." >&2
     echo "  - Check DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD in .env." >&2
-    echo "  - Ensure database 'pipecraft' exists and DDL scripts have been applied." >&2
     exit 1
 fi
 
-# 7. Execute PipeCraft CLI and propagate exit status
-echo "Running PipeCraft ETL pipeline ..."
-set +e
-"$VENV_DIR/bin/python" -m src.main run "$@"
-EXIT_CODE=$?
-set -e
+# 7. ETL CLI mode (default, unchanged)
+if [[ "$UI_MODE" == false ]]; then
+    echo "Running PipeCraft ETL pipeline ..."
+    set +e
+    "$VENV_DIR/bin/python" -m src.main run
+    EXIT_CODE=$?
+    set -e
 
-if [[ $EXIT_CODE -eq 0 ]]; then
-    echo "PipeCraft completed successfully."
-else
-    echo "ERROR: PipeCraft pipeline exited with status $EXIT_CODE. Check logs/pipecraft.log for details." >&2
+    if [[ $EXIT_CODE -eq 0 ]]; then
+        echo "PipeCraft completed successfully."
+    else
+        echo "ERROR: PipeCraft pipeline exited with status $EXIT_CODE. Check logs/pipecraft.log for details." >&2
+    fi
+    exit $EXIT_CODE
 fi
 
-exit "$EXIT_CODE"
+# 8. Web UI mode (--ui / --ui --test-db)
+RUN_DIR="$SCRIPT_DIR/.run"
+LOG_DIR="$SCRIPT_DIR/logs"
+mkdir -p "$RUN_DIR" "$LOG_DIR"
+
+check_existing_managed() {
+    local name="$1"
+    local pattern="$2"
+    local pid_file="$RUN_DIR/${name}.pid"
+    if [[ -f "$pid_file" ]]; then
+        local existing_pid
+        existing_pid="$(cat "$pid_file" 2>/dev/null || true)"
+        if [[ -n "$existing_pid" ]] && kill -0 "$existing_pid" 2>/dev/null; then
+            local cmd
+            cmd="$(ps -p "$existing_pid" -o command= 2>/dev/null || true)"
+            if [[ "$cmd" == *"$pattern"* ]]; then
+                echo "ERROR: Managed $name is already running (PID $existing_pid). Run ./stop.sh first." >&2
+                exit 1
+            fi
+        fi
+        rm -f "$pid_file" "$RUN_DIR/${name}.cmd"
+    fi
+}
+
+check_existing_managed "api" "uvicorn backend.app.main:app"
+check_existing_managed "ui" "npm"
+
+if lsof -i :8000 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "ERROR: Port 8000 is already in use by another process." >&2
+    exit 1
+fi
+if lsof -i :5173 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "ERROR: Port 5173 is already in use by another process." >&2
+    exit 1
+fi
+
+API_PID=""
+UI_PID=""
+
+cleanup_on_failure() {
+    if [[ -n "$UI_PID" ]] && kill -0 "$UI_PID" 2>/dev/null; then
+        kill "$UI_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$API_PID" ]] && kill -0 "$API_PID" 2>/dev/null; then
+        kill "$API_PID" 2>/dev/null || true
+    fi
+    rm -f "$RUN_DIR/api.pid" "$RUN_DIR/api.cmd" "$RUN_DIR/ui.pid" "$RUN_DIR/ui.cmd"
+}
+
+if [[ "$TEST_DB_MODE" == true ]]; then
+    echo "Isolated UI-01 mode active: DB_NAME=pipecraft_ui01, LOCAL_STORAGE_DIR=data/ui01_uploads"
+    DB_NAME=pipecraft_ui01 LOCAL_STORAGE_DIR=data/ui01_uploads \
+        nohup "$VENV_DIR/bin/python" -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 \
+        >"$LOG_DIR/api.log" 2>&1 &
+else
+    nohup "$VENV_DIR/bin/python" -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 \
+        >"$LOG_DIR/api.log" 2>&1 &
+fi
+API_PID=$!
+printf '%s\n' "$API_PID" > "$RUN_DIR/api.pid"
+printf '%s\n' "uvicorn backend.app.main:app" > "$RUN_DIR/api.cmd"
+
+for _ in $(seq 1 30); do
+    if ! kill -0 "$API_PID" 2>/dev/null; then
+        echo "ERROR: FastAPI exited unexpectedly. Check logs/api.log." >&2
+        cleanup_on_failure
+        exit 1
+    fi
+    if "$VENV_DIR/bin/python" -c "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=1); raise SystemExit(0 if r.status == 200 else 1)" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+done
+
+if ! "$VENV_DIR/bin/python" -c "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=1); raise SystemExit(0 if r.status == 200 else 1)" >/dev/null 2>&1; then
+    echo "ERROR: FastAPI failed readiness check on port 8000. Check logs/api.log." >&2
+    cleanup_on_failure
+    exit 1
+fi
+
+(
+    cd "$SCRIPT_DIR/frontend"
+    nohup npm run dev -- --host 127.0.0.1 --port 5173 >"$LOG_DIR/ui.log" 2>&1 &
+    echo $! > "$RUN_DIR/ui.pid"
+)
+UI_PID="$(cat "$RUN_DIR/ui.pid")"
+printf '%s\n' "npm" > "$RUN_DIR/ui.cmd"
+
+for _ in $(seq 1 30); do
+    if ! kill -0 "$UI_PID" 2>/dev/null; then
+        echo "ERROR: Vite exited unexpectedly. Check logs/ui.log." >&2
+        cleanup_on_failure
+        exit 1
+    fi
+    if "$VENV_DIR/bin/python" -c "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:5173/', timeout=1); raise SystemExit(0 if r.status == 200 else 1)" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+done
+
+if ! "$VENV_DIR/bin/python" -c "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:5173/', timeout=1); raise SystemExit(0 if r.status == 200 else 1)" >/dev/null 2>&1; then
+    echo "ERROR: Vite failed readiness check on port 5173. Check logs/ui.log." >&2
+    cleanup_on_failure
+    exit 1
+fi
+
+echo "PipeCraft Web UI started:"
+echo "  Backend API : http://127.0.0.1:8000 (PID $API_PID)"
+echo "  Frontend UI : http://127.0.0.1:5173 (PID $UI_PID)"
+echo "Run ./stop.sh to stop managed services."
