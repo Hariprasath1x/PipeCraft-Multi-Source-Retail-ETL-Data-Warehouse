@@ -38,7 +38,7 @@ export function DataQualityPage() {
       </div>
 
       {isLoading ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
           Loading projects...
         </div>
       ) : isError ? (
@@ -56,10 +56,10 @@ export function DataQualityPage() {
           </button>
         </div>
       ) : !projects || projects.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
-          <FolderKanban className="mx-auto h-8 w-8 text-slate-400" />
-          <h2 className="mt-3 text-base font-semibold text-slate-900">No projects yet</h2>
-          <p className="mt-1 text-sm text-slate-500">
+        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-8 text-center">
+          <FolderKanban className="mx-auto h-8 w-8 text-[var(--text-muted)]" />
+          <h2 className="mt-3 text-base font-semibold text-[var(--text-primary)]">No projects yet</h2>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">
             Create a project and run an ETL job before inspecting data quality results.
           </p>
           <Link
@@ -71,9 +71,9 @@ export function DataQualityPage() {
         </div>
       ) : (
         <div className="space-y-6">
-          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
-              <ShieldCheck className="h-4 w-4 text-slate-500" />
+          <div className="flex flex-col gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)]">
+              <ShieldCheck className="h-4 w-4 text-[var(--text-muted)]" />
               <span>Project</span>
             </div>
             <div className="flex items-center gap-3">
@@ -81,7 +81,7 @@ export function DataQualityPage() {
                 aria-label="Select project"
                 value={activeProject?.project_id ?? ''}
                 onChange={(e) => setSelectedProjectId(Number(e.target.value))}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-secondary)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
               >
                 {projects.map((project) => (
                   <option key={project.project_id} value={project.project_id}>
@@ -92,7 +92,7 @@ export function DataQualityPage() {
               {activeProject && (
                 <Link
                   to={`/projects/${activeProject.project_id}`}
-                  className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                  className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   Open Project
                 </Link>
