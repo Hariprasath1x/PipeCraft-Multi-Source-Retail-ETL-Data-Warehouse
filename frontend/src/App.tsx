@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage'
 import { DataQualityPage } from './pages/DataQualityPage'
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage'
 import { PipelineRunsPage } from './pages/PipelineRunsPage'
+import { SettingsPage } from './pages/SettingsPage'
 import { WarehouseExplorerPage } from './pages/WarehouseExplorerPage'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
@@ -113,11 +114,7 @@ export function App() {
         path="/settings"
         element={
           <ProtectedRoute>
-            <ModulePlaceholderPage
-              title="Workspace Settings"
-              subtitle="Manage workspace profile and API configuration."
-              phaseNote="Workspace settings and audit logs will be expanded in Phase 2–4."
-            />
+            <SettingsPage />
           </ProtectedRoute>
         }
       />
