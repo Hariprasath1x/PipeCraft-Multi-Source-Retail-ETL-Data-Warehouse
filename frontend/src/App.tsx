@@ -5,6 +5,7 @@ import { LoadingState } from './components/ui/StateViews'
 import { useAuth } from './context/AuthContext'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
+import { AnalyticsPage } from './pages/AnalyticsPage'
 import { DataQualityPage } from './pages/DataQualityPage'
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage'
 import { PipelineRunsPage } from './pages/PipelineRunsPage'
@@ -102,11 +103,7 @@ export function App() {
         path="/analytics"
         element={
           <ProtectedRoute>
-            <ModulePlaceholderPage
-              title="Analytics"
-              subtitle="Explore revenue, discounts, top products, and monthly sales trends."
-              phaseNote="Workspace-scoped analytical SQL endpoints will be connected in Phase 4."
-            />
+            <AnalyticsPage />
           </ProtectedRoute>
         }
       />
