@@ -250,7 +250,7 @@ fi
 
 (
     cd "$SCRIPT_DIR/frontend"
-    nohup npm run dev -- --host 127.0.0.1 --port 5173 >"$LOG_DIR/ui.log" 2>&1 &
+    nohup npm run dev -- --host 127.0.0.1 --port 5173 --strictPort >"$LOG_DIR/ui.log" 2>&1 &
     echo $! > "$RUN_DIR/ui.pid"
 )
 UI_PID="$(cat "$RUN_DIR/ui.pid")"

@@ -37,6 +37,7 @@ stop_service() {
         return 0
     fi
 
+    pkill -P "$pid" 2>/dev/null || true
     kill -TERM "$pid" 2>/dev/null || true
     for _ in $(seq 1 20); do
         if ! kill -0 "$pid" 2>/dev/null; then
