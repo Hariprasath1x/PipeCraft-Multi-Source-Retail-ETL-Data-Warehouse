@@ -4,6 +4,7 @@ services:
       STORAGE_BACKEND: s3
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET is required}
       S3_REGION: ${S3_REGION:-us-east-1}
+    ports: !reset []
     volumes: !reset []
 
   worker:
