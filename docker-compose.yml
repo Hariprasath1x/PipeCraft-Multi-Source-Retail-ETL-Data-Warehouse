@@ -1,12 +1,15 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:-pipecraft}
       POSTGRES_USER: ${DB_USER:-pipecraft}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-pipecraft} -d ${DB_NAME:-pipecraft}"]
       interval: 5s
@@ -14,9 +17,16 @@ services:
       retries: 10
 
   api:
+    image: pipecraft-backend:latest
     build:
       context: .
       dockerfile: Dockerfile.backend
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       APP_ENV: production
       PLATFORM_PERSISTENCE: postgres
@@ -32,6 +42,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - backend_net
+      - frontend_net
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=2)"]
       interval: 10s
@@ -43,10 +56,17 @@ services:
       - uploads:/app/data/uploads
 
   worker:
+    image: pipecraft-backend:latest
     build:
       context: .
       dockerfile: Dockerfile.backend
     command: ["python", "-m", "backend.worker.runner", "--poll-interval", "2.0"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       APP_ENV: production
       PLATFORM_PERSISTENCE: postgres
@@ -62,6 +82,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - backend_net
     volumes:
       - uploads:/app/data/uploads
 
@@ -69,11 +91,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.frontend
+    restart: unless-stopped
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      - frontend_net
     ports:
       - "80:80"
+
+networks:
+  backend_net:
+    internal: true
+  frontend_net:
 
 volumes:
   pgdata:
