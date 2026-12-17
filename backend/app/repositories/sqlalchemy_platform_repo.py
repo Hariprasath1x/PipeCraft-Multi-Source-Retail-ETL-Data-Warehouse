@@ -251,7 +251,7 @@ class SqlAlchemyPlatformRepository:
         self._engine = engine
 
     def verify_schema_ready(self) -> None:
-        """Read-only check verifying DB connectivity and migrations 03, 04, and 05."""
+        """Read-only check verifying DB connectivity and migrations 03, 04, 05, and 06."""
         with self._engine.begin() as conn:
             conn.execute(text("SET LOCAL lock_timeout = '1500';"))
             conn.execute(text("SET LOCAL statement_timeout = '2000';"))
@@ -289,7 +289,33 @@ class SqlAlchemyPlatformRepository:
                         (
                             to_regclass('platform.etl_run_source_quality') IS NOT NULL
                             AND to_regclass('platform.etl_rejected_records') IS NOT NULL
-                        ) AS has_m05;
+                        ) AS has_m05,
+                        (
+                            EXISTS (
+                                SELECT 1
+                                FROM information_schema.columns
+                                WHERE table_schema = 'platform'
+                                  AND table_name = 'etl_jobs'
+                                  AND column_name = 'dataset_scope'
+                                  AND is_nullable = 'NO'
+                                  AND column_default LIKE '%''all''%'
+                            )
+                            AND EXISTS (
+                                SELECT 1
+                                FROM pg_constraint c
+                                JOIN pg_class t ON t.oid = c.conrelid
+                                JOIN pg_namespace n ON n.oid = t.relnamespace
+                                WHERE n.nspname = 'platform'
+                                  AND t.relname = 'etl_jobs'
+                                  AND c.conname = 'chk_etl_jobs_dataset_scope'
+                                  AND c.contype = 'c'
+                                  AND c.convalidated
+                                  AND pg_get_constraintdef(c.oid) LIKE '%''all''%'
+                                  AND pg_get_constraintdef(c.oid) LIKE '%''products''%'
+                                  AND pg_get_constraintdef(c.oid) LIKE '%''customers''%'
+                                  AND pg_get_constraintdef(c.oid) LIKE '%''orders''%'
+                            )
+                        ) AS has_m06;
                     """
                 )
             ).one()
@@ -308,6 +334,11 @@ class SqlAlchemyPlatformRepository:
             raise RuntimeError(
                 "PostgreSQL data quality schema (migration 05) is missing. "
                 "Apply sql/ddl/05_data_quality_persistence.sql first."
+            )
+        if not bool(row.has_m06):
+            raise RuntimeError(
+                "PostgreSQL job dataset_scope schema (migration 06) is missing or incomplete. "
+                "Apply sql/ddl/06_job_dataset_scope.sql first."
             )
 
     def create_user_and_workspace(

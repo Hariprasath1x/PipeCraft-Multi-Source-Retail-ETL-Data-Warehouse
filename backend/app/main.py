@@ -40,7 +40,7 @@ def create_app(
             except Exception as exc:
                 app_logger.warning(
                     "PostgreSQL startup readiness check failed (%s); "
-                    "starting in degraded mode until database and migrations 03-05 are ready.",
+                    "starting in degraded mode until database and migrations 03-06 are ready.",
                     type(exc).__name__,
                 )
         yield

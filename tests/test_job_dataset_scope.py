@@ -139,3 +139,42 @@ def test_sqlalchemy_create_job_inserts_dataset_scope() -> None:
     assert j_prod.dataset_scope == "products"
     assert captured[1]["dataset_scope"] == "all"
     assert j_all.dataset_scope == "all"
+
+
+def test_verify_schema_ready_checks_migration_06() -> None:
+    def _run_with_row(has_m06: bool) -> list[str]:
+        executed_sql: list[str] = []
+
+        class _FakeConn:
+            def execute(self, stmt):
+                sql_str = str(stmt)
+                executed_sql.append(sql_str)
+                if "has_m06" in sql_str:
+                    return SimpleNamespace(
+                        one=lambda: SimpleNamespace(
+                            db_ok=1, has_m03=True, has_m04=True, has_m05=True, has_m06=has_m06
+                        )
+                    )
+                return None
+
+        class _FakeBegin:
+            def __enter__(self):
+                return _FakeConn()
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeEngine:
+            def begin(self):
+                return _FakeBegin()
+
+        repo = SqlAlchemyPlatformRepository(engine=_FakeEngine())  # type: ignore[arg-type]
+        repo.verify_schema_ready()
+        return executed_sql
+
+    sqls = _run_with_row(True)
+    assert any("chk_etl_jobs_dataset_scope" in s for s in sqls)
+    assert not any("INSERT" in s or "UPDATE" in s or "DELETE" in s or "ALTER" in s for s in sqls)
+
+    with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+        _run_with_row(False)
