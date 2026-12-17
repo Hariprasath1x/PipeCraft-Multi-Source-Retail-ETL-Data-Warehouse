@@ -142,17 +142,23 @@ def test_sqlalchemy_create_job_inserts_dataset_scope() -> None:
 
 
 def test_verify_schema_ready_checks_migration_06() -> None:
-    def _run_with_row(has_m06: bool) -> list[str]:
+    valid_condef = "CHECK (((dataset_scope)::text = ANY ((ARRAY['all'::character varying, 'products'::character varying, 'customers'::character varying, 'orders'::character varying])::text[])))"
+
+    def _run_with_row(**m06_fields: object) -> list[str]:
         executed_sql: list[str] = []
 
         class _FakeConn:
             def execute(self, stmt):
                 sql_str = str(stmt)
                 executed_sql.append(sql_str)
-                if "has_m06" in sql_str:
+                if "m06_is_nullable" in sql_str:
                     return SimpleNamespace(
                         one=lambda: SimpleNamespace(
-                            db_ok=1, has_m03=True, has_m04=True, has_m05=True, has_m06=has_m06
+                            db_ok=1,
+                            has_m03=True,
+                            has_m04=True,
+                            has_m05=True,
+                            **m06_fields,
                         )
                     )
                 return None
@@ -172,9 +178,76 @@ def test_verify_schema_ready_checks_migration_06() -> None:
         repo.verify_schema_ready()
         return executed_sql
 
-    sqls = _run_with_row(True)
+    # 1. Valid Migration 06 metadata
+    sqls = _run_with_row(
+        m06_is_nullable="NO",
+        m06_default="'all'::character varying",
+        m06_convalidated=True,
+        m06_condef=valid_condef,
+    )
     assert any("chk_etl_jobs_dataset_scope" in s for s in sqls)
     assert not any("INSERT" in s or "UPDATE" in s or "DELETE" in s or "ALTER" in s for s in sqls)
 
+    # 2. Missing column
     with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
-        _run_with_row(False)
+        _run_with_row(
+            m06_is_nullable=None,
+            m06_default=None,
+            m06_convalidated=None,
+            m06_condef=None,
+        )
+
+    # 3. Nullable column
+    with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+        _run_with_row(
+            m06_is_nullable="YES",
+            m06_default="'all'::character varying",
+            m06_convalidated=True,
+            m06_condef=valid_condef,
+        )
+
+    # 4. Missing or incorrect default
+    for bad_default in (None, "'products'::character varying"):
+        with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+            _run_with_row(
+                m06_is_nullable="NO",
+                m06_default=bad_default,
+                m06_convalidated=True,
+                m06_condef=valid_condef,
+            )
+
+    # 5. Missing constraint
+    with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+        _run_with_row(
+            m06_is_nullable="NO",
+            m06_default="'all'::character varying",
+            m06_convalidated=None,
+            m06_condef=None,
+        )
+
+    # 6. Unvalidated constraint
+    with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+        _run_with_row(
+            m06_is_nullable="NO",
+            m06_default="'all'::character varying",
+            m06_convalidated=False,
+            m06_condef=valid_condef,
+        )
+
+    # 7. Constraint permitting extra unsupported value
+    with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+        _run_with_row(
+            m06_is_nullable="NO",
+            m06_default="'all'::character varying",
+            m06_convalidated=True,
+            m06_condef="CHECK (dataset_scope IN ('all', 'products', 'customers', 'orders', 'extra'))",
+        )
+
+    # 8. Constraint missing a required value
+    with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+        _run_with_row(
+            m06_is_nullable="NO",
+            m06_default="'all'::character varying",
+            m06_convalidated=True,
+            m06_condef="CHECK (dataset_scope IN ('all', 'products', 'customers'))",
+        )

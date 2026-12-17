@@ -244,6 +244,26 @@ def _row_to_dataset(row: Any) -> DatasetRecord:
     )
 
 
+import re
+
+
+def _is_valid_m06_metadata(
+    *,
+    is_nullable: str | None,
+    column_default: str | None,
+    convalidated: bool | None,
+    condef: str | None,
+) -> bool:
+    if is_nullable != "NO" or not column_default or not bool(convalidated) or not condef:
+        return False
+    normalized_default = re.sub(r"::[a-zA-Z0-9_ ]+", "", column_default).strip()
+    if normalized_default != "'all'":
+        return False
+    literals = re.findall(r"'([^']*)'", condef)
+    expected = {"all", "products", "customers", "orders"}
+    return len(literals) == len(expected) and set(literals) == expected
+
+
 class SqlAlchemyPlatformRepository:
     """PostgreSQL-backed PlatformRepository using explicit short-lived transactions."""
 
@@ -291,31 +311,39 @@ class SqlAlchemyPlatformRepository:
                             AND to_regclass('platform.etl_rejected_records') IS NOT NULL
                         ) AS has_m05,
                         (
-                            EXISTS (
-                                SELECT 1
-                                FROM information_schema.columns
-                                WHERE table_schema = 'platform'
-                                  AND table_name = 'etl_jobs'
-                                  AND column_name = 'dataset_scope'
-                                  AND is_nullable = 'NO'
-                                  AND column_default LIKE '%''all''%'
-                            )
-                            AND EXISTS (
-                                SELECT 1
-                                FROM pg_constraint c
-                                JOIN pg_class t ON t.oid = c.conrelid
-                                JOIN pg_namespace n ON n.oid = t.relnamespace
-                                WHERE n.nspname = 'platform'
-                                  AND t.relname = 'etl_jobs'
-                                  AND c.conname = 'chk_etl_jobs_dataset_scope'
-                                  AND c.contype = 'c'
-                                  AND c.convalidated
-                                  AND pg_get_constraintdef(c.oid) LIKE '%''all''%'
-                                  AND pg_get_constraintdef(c.oid) LIKE '%''products''%'
-                                  AND pg_get_constraintdef(c.oid) LIKE '%''customers''%'
-                                  AND pg_get_constraintdef(c.oid) LIKE '%''orders''%'
-                            )
-                        ) AS has_m06;
+                            SELECT is_nullable
+                            FROM information_schema.columns
+                            WHERE table_schema = 'platform'
+                              AND table_name = 'etl_jobs'
+                              AND column_name = 'dataset_scope'
+                        ) AS m06_is_nullable,
+                        (
+                            SELECT column_default
+                            FROM information_schema.columns
+                            WHERE table_schema = 'platform'
+                              AND table_name = 'etl_jobs'
+                              AND column_name = 'dataset_scope'
+                        ) AS m06_default,
+                        (
+                            SELECT c.convalidated
+                            FROM pg_constraint c
+                            JOIN pg_class t ON t.oid = c.conrelid
+                            JOIN pg_namespace n ON n.oid = t.relnamespace
+                            WHERE n.nspname = 'platform'
+                              AND t.relname = 'etl_jobs'
+                              AND c.conname = 'chk_etl_jobs_dataset_scope'
+                              AND c.contype = 'c'
+                        ) AS m06_convalidated,
+                        (
+                            SELECT pg_get_constraintdef(c.oid)
+                            FROM pg_constraint c
+                            JOIN pg_class t ON t.oid = c.conrelid
+                            JOIN pg_namespace n ON n.oid = t.relnamespace
+                            WHERE n.nspname = 'platform'
+                              AND t.relname = 'etl_jobs'
+                              AND c.conname = 'chk_etl_jobs_dataset_scope'
+                              AND c.contype = 'c'
+                        ) AS m06_condef;
                     """
                 )
             ).one()
@@ -335,7 +363,12 @@ class SqlAlchemyPlatformRepository:
                 "PostgreSQL data quality schema (migration 05) is missing. "
                 "Apply sql/ddl/05_data_quality_persistence.sql first."
             )
-        if not bool(row.has_m06):
+        if not _is_valid_m06_metadata(
+            is_nullable=getattr(row, "m06_is_nullable", None),
+            column_default=getattr(row, "m06_default", None),
+            convalidated=getattr(row, "m06_convalidated", None),
+            condef=getattr(row, "m06_condef", None),
+        ):
             raise RuntimeError(
                 "PostgreSQL job dataset_scope schema (migration 06) is missing or incomplete. "
                 "Apply sql/ddl/06_job_dataset_scope.sql first."
