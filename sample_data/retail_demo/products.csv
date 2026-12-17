@@ -1,0 +1,101 @@
+product_id,title,unit_price,stock,category,brand,sku,discount_percentage,rating,availability_status
+1,NordicCraft Electronics Item 1,162.74,11,Electronics,NordicCraft,PC-0001,10.0,3.87,in_stock
+2,ApexGear Home Item 2,41.77,31,Home & Kitchen,ApexGear,PC-0002,0.0,4.39,in_stock
+3,Veloce Apparel Item 3,15.69,28,Apparel,Veloce,PC-0003,5.0,3.85,in_stock
+4,LoomWorks Sports Item 4,153.69,148,Sports,LoomWorks,PC-0004,5.0,4.57,in_stock
+5,TerraHome Books Item 5,177.72,112,Books,TerraHome,PC-0005,5.0,4.17,in_stock
+6,NordicCraft Electronics Item 6,75.32,6,Electronics,NordicCraft,PC-0006,5.0,4.55,low_stock
+7,ApexGear Home Item 7,90.34,44,Home & Kitchen,ApexGear,PC-0007,5.0,4.94,in_stock
+8,Veloce Apparel Item 8,89.46,28,Apparel,Veloce,PC-0008,15.0,3.65,in_stock
+9,LoomWorks Sports Item 9,213.09,159,Sports,LoomWorks,PC-0009,10.0,4.71,in_stock
+10,TerraHome Books Item 10,184.6,142,Books,TerraHome,PC-0010,0.0,4.96,in_stock
+11,NordicCraft Electronics Item 11,99.61,146,Electronics,NordicCraft,PC-0011,10.0,4.74,in_stock
+12,ApexGear Home Item 12,157.68,97,Home & Kitchen,ApexGear,PC-0012,5.0,4.56,in_stock
+13,Veloce Apparel Item 13,19.09,63,Apparel,Veloce,PC-0013,10.0,4.98,in_stock
+14,LoomWorks Sports Item 14,214.99,30,Sports,LoomWorks,PC-0014,15.0,3.92,in_stock
+15,TerraHome Books Item 15,161.84,98,Books,TerraHome,PC-0015,5.0,4.06,in_stock
+16,NordicCraft Electronics Item 16,58.7,73,Electronics,NordicCraft,PC-0016,0.0,4.41,in_stock
+17,ApexGear Home Item 17,49.42,191,Home & Kitchen,ApexGear,PC-0017,5.0,3.75,in_stock
+18,Veloce Apparel Item 18,99.83,168,Apparel,Veloce,PC-0018,5.0,4.53,in_stock
+19,LoomWorks Sports Item 19,211.97,19,Sports,LoomWorks,PC-0019,5.0,4.73,in_stock
+20,TerraHome Books Item 20,202.82,107,Books,TerraHome,PC-0020,10.0,3.6,in_stock
+21,NordicCraft Electronics Item 21,228.98,150,Electronics,NordicCraft,PC-0021,10.0,3.82,in_stock
+22,ApexGear Home Item 22,128.81,169,Home & Kitchen,ApexGear,PC-0022,15.0,3.71,in_stock
+23,Veloce Apparel Item 23,41.79,195,Apparel,Veloce,PC-0023,10.0,4.62,in_stock
+24,LoomWorks Sports Item 24,111.68,154,Sports,LoomWorks,PC-0024,15.0,4.04,in_stock
+25,TerraHome Books Item 25,249.35,40,Books,TerraHome,PC-0025,15.0,3.64,in_stock
+26,NordicCraft Electronics Item 26,19.4,33,Electronics,NordicCraft,PC-0026,5.0,4.44,in_stock
+27,ApexGear Home Item 27,199.68,113,Home & Kitchen,ApexGear,PC-0027,0.0,4.08,in_stock
+28,Veloce Apparel Item 28,152.2,124,Apparel,Veloce,PC-0028,10.0,4.96,in_stock
+29,LoomWorks Sports Item 29,216.31,7,Sports,LoomWorks,PC-0029,0.0,4.52,low_stock
+30,TerraHome Books Item 30,137.95,73,Books,TerraHome,PC-0030,10.0,3.67,in_stock
+31,NordicCraft Electronics Item 31,113.21,121,Electronics,NordicCraft,PC-0031,0.0,4.93,in_stock
+32,ApexGear Home Item 32,219.96,72,Home & Kitchen,ApexGear,PC-0032,5.0,4.26,in_stock
+33,Veloce Apparel Item 33,33.75,165,Apparel,Veloce,PC-0033,10.0,4.76,in_stock
+34,LoomWorks Sports Item 34,130.85,55,Sports,LoomWorks,PC-0034,5.0,4.06,in_stock
+35,TerraHome Books Item 35,47.09,140,Books,TerraHome,PC-0035,0.0,4.4,in_stock
+36,NordicCraft Electronics Item 36,126.24,33,Electronics,NordicCraft,PC-0036,10.0,4.82,in_stock
+37,ApexGear Home Item 37,209.26,83,Home & Kitchen,ApexGear,PC-0037,5.0,3.59,in_stock
+38,Veloce Apparel Item 38,220.48,25,Apparel,Veloce,PC-0038,0.0,4.6,in_stock
+39,LoomWorks Sports Item 39,205.48,199,Sports,LoomWorks,PC-0039,5.0,3.69,in_stock
+40,TerraHome Books Item 40,123.02,145,Books,TerraHome,PC-0040,5.0,3.9,in_stock
+41,NordicCraft Electronics Item 41,219.13,113,Electronics,NordicCraft,PC-0041,5.0,4.89,in_stock
+42,ApexGear Home Item 42,190.77,181,Home & Kitchen,ApexGear,PC-0042,5.0,4.57,in_stock
+43,Veloce Apparel Item 43,104.56,176,Apparel,Veloce,PC-0043,10.0,4.16,in_stock
+44,LoomWorks Sports Item 44,133.25,35,Sports,LoomWorks,PC-0044,5.0,3.84,in_stock
+45,TerraHome Books Item 45,89.82,155,Books,TerraHome,PC-0045,5.0,4.38,in_stock
+46,NordicCraft Electronics Item 46,9.74,186,Electronics,NordicCraft,PC-0046,0.0,3.84,in_stock
+47,ApexGear Home Item 47,227.11,89,Home & Kitchen,ApexGear,PC-0047,0.0,4.27,in_stock
+48,Veloce Apparel Item 48,75.39,129,Apparel,Veloce,PC-0048,5.0,4.31,in_stock
+49,LoomWorks Sports Item 49,183.05,151,Sports,LoomWorks,PC-0049,15.0,3.86,in_stock
+50,TerraHome Books Item 50,122.46,109,Books,TerraHome,PC-0050,5.0,3.64,in_stock
+51,NordicCraft Electronics Item 51,167.47,95,Electronics,NordicCraft,PC-0051,15.0,4.12,in_stock
+52,ApexGear Home Item 52,217.05,18,Home & Kitchen,ApexGear,PC-0052,0.0,3.59,in_stock
+53,Veloce Apparel Item 53,184.23,32,Apparel,Veloce,PC-0053,5.0,3.79,in_stock
+54,LoomWorks Sports Item 54,137.78,40,Sports,LoomWorks,PC-0054,15.0,3.78,in_stock
+55,TerraHome Books Item 55,119.96,24,Books,TerraHome,PC-0055,15.0,4.71,in_stock
+56,NordicCraft Electronics Item 56,215.14,30,Electronics,NordicCraft,PC-0056,0.0,4.48,in_stock
+57,ApexGear Home Item 57,138.82,8,Home & Kitchen,ApexGear,PC-0057,0.0,4.89,low_stock
+58,Veloce Apparel Item 58,213.38,47,Apparel,Veloce,PC-0058,15.0,4.23,in_stock
+59,LoomWorks Sports Item 59,59.73,107,Sports,LoomWorks,PC-0059,0.0,3.75,in_stock
+60,TerraHome Books Item 60,8.52,104,Books,TerraHome,PC-0060,10.0,4.89,in_stock
+61,NordicCraft Electronics Item 61,198.0,78,Electronics,NordicCraft,PC-0061,15.0,4.54,in_stock
+62,ApexGear Home Item 62,184.78,147,Home & Kitchen,ApexGear,PC-0062,15.0,3.73,in_stock
+63,Veloce Apparel Item 63,79.8,19,Apparel,Veloce,PC-0063,0.0,4.62,in_stock
+64,LoomWorks Sports Item 64,21.83,154,Sports,LoomWorks,PC-0064,15.0,4.25,in_stock
+65,TerraHome Books Item 65,214.36,45,Books,TerraHome,PC-0065,0.0,4.94,in_stock
+66,NordicCraft Electronics Item 66,27.39,52,Electronics,NordicCraft,PC-0066,0.0,4.39,in_stock
+67,ApexGear Home Item 67,171.4,65,Home & Kitchen,ApexGear,PC-0067,15.0,3.68,in_stock
+68,Veloce Apparel Item 68,223.45,68,Apparel,Veloce,PC-0068,0.0,4.43,in_stock
+69,LoomWorks Sports Item 69,109.45,154,Sports,LoomWorks,PC-0069,10.0,4.9,in_stock
+70,TerraHome Books Item 70,57.43,188,Books,TerraHome,PC-0070,10.0,3.86,in_stock
+71,NordicCraft Electronics Item 71,103.78,176,Electronics,NordicCraft,PC-0071,10.0,4.19,in_stock
+72,ApexGear Home Item 72,232.82,23,Home & Kitchen,ApexGear,PC-0072,0.0,4.19,in_stock
+73,Veloce Apparel Item 73,249.63,30,Apparel,Veloce,PC-0073,0.0,4.31,in_stock
+74,LoomWorks Sports Item 74,130.42,38,Sports,LoomWorks,PC-0074,10.0,4.82,in_stock
+75,TerraHome Books Item 75,220.78,99,Books,TerraHome,PC-0075,10.0,3.74,in_stock
+76,NordicCraft Electronics Item 76,209.77,185,Electronics,NordicCraft,PC-0076,10.0,4.42,in_stock
+77,ApexGear Home Item 77,246.91,172,Home & Kitchen,ApexGear,PC-0077,0.0,4.5,in_stock
+78,Veloce Apparel Item 78,142.21,174,Apparel,Veloce,PC-0078,0.0,4.91,in_stock
+79,LoomWorks Sports Item 79,40.5,34,Sports,LoomWorks,PC-0079,0.0,4.61,in_stock
+80,TerraHome Books Item 80,45.62,77,Books,TerraHome,PC-0080,5.0,4.58,in_stock
+81,NordicCraft Electronics Item 81,57.27,167,Electronics,NordicCraft,PC-0081,10.0,4.26,in_stock
+82,ApexGear Home Item 82,68.77,18,Home & Kitchen,ApexGear,PC-0082,0.0,4.45,in_stock
+83,Veloce Apparel Item 83,208.7,16,Apparel,Veloce,PC-0083,0.0,4.0,in_stock
+84,LoomWorks Sports Item 84,39.66,72,Sports,LoomWorks,PC-0084,5.0,4.61,in_stock
+85,TerraHome Books Item 85,141.51,114,Books,TerraHome,PC-0085,0.0,3.67,in_stock
+86,NordicCraft Electronics Item 86,236.7,181,Electronics,NordicCraft,PC-0086,5.0,4.32,in_stock
+87,ApexGear Home Item 87,209.97,154,Home & Kitchen,ApexGear,PC-0087,5.0,4.14,in_stock
+88,Veloce Apparel Item 88,18.12,98,Apparel,Veloce,PC-0088,0.0,4.85,in_stock
+89,LoomWorks Sports Item 89,58.84,68,Sports,LoomWorks,PC-0089,0.0,4.03,in_stock
+90,TerraHome Books Item 90,143.49,109,Books,TerraHome,PC-0090,5.0,4.89,in_stock
+91,NordicCraft Electronics Item 91,65.29,46,Electronics,NordicCraft,PC-0091,5.0,4.82,in_stock
+92,ApexGear Home Item 92,14.0,193,Home & Kitchen,ApexGear,PC-0092,10.0,4.67,in_stock
+93,Veloce Apparel Item 93,107.63,176,Apparel,Veloce,PC-0093,5.0,3.9,in_stock
+94,LoomWorks Sports Item 94,198.54,32,Sports,LoomWorks,PC-0094,15.0,4.81,in_stock
+95,TerraHome Books Item 95,215.78,61,Books,TerraHome,PC-0095,5.0,4.72,in_stock
+96,NordicCraft Electronics Item 96,119.39,83,Electronics,NordicCraft,PC-0096,5.0,3.83,in_stock
+97,ApexGear Home Item 97,167.73,107,Home & Kitchen,ApexGear,PC-0097,10.0,3.92,in_stock
+98,Veloce Apparel Item 98,24.8,76,Apparel,Veloce,PC-0098,10.0,4.46,in_stock
+99,LoomWorks Sports Item 99,104.72,142,Sports,LoomWorks,PC-0099,10.0,4.91,in_stock
+100,TerraHome Books Item 100,35.91,71,Books,TerraHome,PC-0100,5.0,4.37,in_stock
