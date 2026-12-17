@@ -8,7 +8,7 @@ import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
 import { AnalyticsPage } from './pages/AnalyticsPage'
 import { DataQualityPage } from './pages/DataQualityPage'
-import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage'
+import { DatasetsPage } from './pages/DatasetsPage'
 import { PipelineRunsPage } from './pages/PipelineRunsPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { WarehouseExplorerPage } from './pages/WarehouseExplorerPage'
@@ -69,11 +69,7 @@ export function App() {
         path="/datasets"
         element={
           <ProtectedRoute>
-            <ModulePlaceholderPage
-              title="Datasets"
-              subtitle="Upload, preview, and map Products, Customers, and Orders CSV files."
-              phaseNote="Dataset upload, preview, and column mapping endpoints will be connected in Phase 2."
-            />
+            <DatasetsPage />
           </ProtectedRoute>
         }
       />
