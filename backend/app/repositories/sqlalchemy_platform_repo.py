@@ -164,6 +164,7 @@ etl_jobs_table = Table(
     Column("project_id", BigInteger, nullable=False),
     Column("run_id", BigInteger),
     Column("execution_mode", String(32), nullable=False),
+    Column("dataset_scope", String(32), nullable=False, server_default="all"),
     Column("status", String(32), nullable=False),
     Column("current_stage", String(32), nullable=False),
     Column("records_processed", Integer, nullable=False, default=0),
@@ -219,6 +220,7 @@ def _row_to_job(row: Any) -> JobRecord:
         created_at=row.created_at,
         claim_token=getattr(row, "claim_token", None),
         claim_generation=int(getattr(row, "claim_generation", 0) or 0),
+        dataset_scope=str(getattr(row, "dataset_scope", "all") or "all"),
     )
 
 
@@ -833,6 +835,7 @@ class SqlAlchemyPlatformRepository:
                 project_id=project_id,
                 run_id=None,
                 execution_mode=execution_mode,
+                dataset_scope=dataset_scope,
                 status="queued",
                 current_stage="queued",
                 records_processed=0,

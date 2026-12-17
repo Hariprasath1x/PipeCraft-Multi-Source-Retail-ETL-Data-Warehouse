@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
 from backend.app.repositories.platform_repo import DatasetRecord, InMemoryPlatformRepository
+from backend.app.repositories.sqlalchemy_platform_repo import (
+    SqlAlchemyPlatformRepository,
+    _row_to_job,
+    etl_jobs_table,
+)
 from backend.app.routers.jobs import _to_job_response, _validate_project_datasets_ready
 from backend.app.schemas.jobs import CreateJobRequest
 
@@ -76,3 +82,60 @@ def test_in_memory_repo_persists_dataset_scope() -> None:
     fetched = repo.get_job(user.workspace_id, proj.project_id, job.job_id)
     assert fetched is not None and fetched.dataset_scope == "products"
     assert _to_job_response(fetched).dataset_scope == "products"
+
+
+def test_sqlalchemy_etl_jobs_table_and_row_to_job() -> None:
+    assert "dataset_scope" in etl_jobs_table.c
+
+    now = datetime.now(timezone.utc)
+    base = dict(
+        job_id=10, workspace_id=2, project_id=2, run_id=None, execution_mode="full",
+        status="queued", current_stage="queued", records_processed=0, records_accepted=0,
+        records_rejected=0, error_message=None, attempt_count=0, max_attempts=3,
+        worker_heartbeat_at=None, started_at=None, finished_at=None, created_at=now,
+    )
+    assert _row_to_job(SimpleNamespace(**base, dataset_scope="products")).dataset_scope == "products"
+    assert _row_to_job(SimpleNamespace(**base)).dataset_scope == "all"
+
+
+def test_sqlalchemy_create_job_inserts_dataset_scope() -> None:
+    captured: list[dict] = []
+    now = datetime.now(timezone.utc)
+
+    class _FakeResult:
+        def __init__(self, scope: str) -> None:
+            self._row = SimpleNamespace(
+                job_id=1, workspace_id=2, project_id=2, run_id=None, execution_mode="full",
+                dataset_scope=scope, status="queued", current_stage="queued",
+                records_processed=0, records_accepted=0, records_rejected=0,
+                error_message=None, attempt_count=0, max_attempts=3,
+                worker_heartbeat_at=None, started_at=None, finished_at=None, created_at=now,
+            )
+
+        def one(self):
+            return self._row
+
+    class _FakeConn:
+        def execute(self, stmt):
+            params = stmt.compile().params
+            captured.append(params)
+            return _FakeResult(params["dataset_scope"])
+
+    class _FakeBegin:
+        def __enter__(self):
+            return _FakeConn()
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeEngine:
+        def begin(self):
+            return _FakeBegin()
+
+    repo = SqlAlchemyPlatformRepository(engine=_FakeEngine())  # type: ignore[arg-type]
+    j_prod = repo.create_job(2, 2, "full", dataset_scope="products")
+    j_all = repo.create_job(2, 2, "full")
+    assert captured[0]["dataset_scope"] == "products"
+    assert j_prod.dataset_scope == "products"
+    assert captured[1]["dataset_scope"] == "all"
+    assert j_all.dataset_scope == "all"
