@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -244,7 +245,24 @@ def _row_to_dataset(row: Any) -> DatasetRecord:
     )
 
 
-import re
+def _strip_outer_parens(expr: str) -> str:
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        wraps_all = True
+        for i, ch in enumerate(expr):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(expr) - 1:
+                    wraps_all = False
+                    break
+        if wraps_all and depth == 0:
+            expr = expr[1:-1].strip()
+        else:
+            break
+    return expr
 
 
 def _is_valid_m06_metadata(
@@ -259,9 +277,37 @@ def _is_valid_m06_metadata(
     normalized_default = re.sub(r"::[a-zA-Z0-9_ ]+", "", column_default).strip()
     if normalized_default != "'all'":
         return False
-    literals = re.findall(r"'([^']*)'", condef)
+
+    cleaned = re.sub(r"::(?:character varying|varchar|text)(?:\[\])?", "", condef.strip())
+    check_match = re.fullmatch(r"CHECK\s*\((.+)\)", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    if not check_match:
+        return False
+
+    expr = _strip_outer_parens(check_match.group(1))
+    any_match = re.fullmatch(
+        r"\(?dataset_scope\)?\s*=\s*ANY\s*\(\s*\(?ARRAY\[([^\]]+)\]\)?\s*\)",
+        expr,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    in_match = re.fullmatch(
+        r"\(?dataset_scope\)?\s+IN\s*\(([^)]+)\)",
+        expr,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    match = any_match or in_match
+    if not match:
+        return False
+
+    raw_items = [item.strip() for item in match.group(1).split(",")]
+    parsed_items: list[str] = []
+    for item in raw_items:
+        lit_match = re.fullmatch(r"'([^']*)'", item)
+        if not lit_match:
+            return False
+        parsed_items.append(lit_match.group(1))
+
     expected = {"all", "products", "customers", "orders"}
-    return len(literals) == len(expected) and set(literals) == expected
+    return len(parsed_items) == len(expected) and set(parsed_items) == expected
 
 
 class SqlAlchemyPlatformRepository:

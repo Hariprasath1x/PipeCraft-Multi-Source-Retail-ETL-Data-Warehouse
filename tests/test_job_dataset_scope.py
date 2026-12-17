@@ -251,3 +251,17 @@ def test_verify_schema_ready_checks_migration_06() -> None:
             m06_convalidated=True,
             m06_condef="CHECK (dataset_scope IN ('all', 'products', 'customers'))",
         )
+
+    # 9. Adversarial constraint expressions (OR TRUE, permissive branch, unrecognized)
+    for bad_condef in (
+        "CHECK (dataset_scope IN ('all', 'products', 'customers', 'orders') OR TRUE)",
+        "CHECK (((dataset_scope)::text = ANY ((ARRAY['all'::character varying, 'products'::character varying, 'customers'::character varying, 'orders'::character varying])::text[])) OR (dataset_scope = 'legacy'))",
+        "CHECK (length(dataset_scope) > 0)",
+    ):
+        with pytest.raises(RuntimeError, match="sql/ddl/06_job_dataset_scope.sql"):
+            _run_with_row(
+                m06_is_nullable="NO",
+                m06_default="'all'::character varying",
+                m06_convalidated=True,
+                m06_condef=bad_condef,
+            )
