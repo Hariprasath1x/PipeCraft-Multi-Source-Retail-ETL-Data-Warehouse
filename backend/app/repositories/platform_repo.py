@@ -89,6 +89,7 @@ class JobRecord:
     created_at: datetime
     claim_token: str | None = None
     claim_generation: int = 0
+    dataset_scope: str = "all"
 
 
 @dataclass
@@ -266,6 +267,7 @@ class PlatformRepository(Protocol):
         project_id: int,
         execution_mode: str,
         max_attempts: int = 3,
+        dataset_scope: str = "all",
     ) -> JobRecord: ...
 
     def list_jobs(
@@ -688,6 +690,7 @@ class InMemoryPlatformRepository:
         project_id: int,
         execution_mode: str,
         max_attempts: int = 3,
+        dataset_scope: str = "all",
     ) -> JobRecord:
         with self._lock:
             for existing in self._jobs.values():
@@ -705,6 +708,7 @@ class InMemoryPlatformRepository:
                 project_id=project_id,
                 run_id=None,
                 execution_mode=execution_mode,
+                dataset_scope=dataset_scope,
                 status="queued",
                 current_stage="queued",
                 records_processed=0,

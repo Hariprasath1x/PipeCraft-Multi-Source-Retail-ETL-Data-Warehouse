@@ -824,6 +824,7 @@ class SqlAlchemyPlatformRepository:
         project_id: int,
         execution_mode: str,
         max_attempts: int = 3,
+        dataset_scope: str = "all",
     ) -> JobRecord:
         stmt = (
             insert(etl_jobs_table)

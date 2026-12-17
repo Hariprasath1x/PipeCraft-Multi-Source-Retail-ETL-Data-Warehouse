@@ -10,10 +10,12 @@ from pydantic import BaseModel
 from backend.app.schemas.projects import JobStatus
 
 ExecutionMode = Literal["full", "incremental"]
+DatasetScope = Literal["all", "products", "customers", "orders"]
 
 
 class CreateJobRequest(BaseModel):
     execution_mode: ExecutionMode = "incremental"
+    dataset_scope: DatasetScope = "all"
 
 
 class JobResponse(BaseModel):
@@ -22,6 +24,7 @@ class JobResponse(BaseModel):
     project_id: int
     run_id: int | None
     execution_mode: ExecutionMode
+    dataset_scope: DatasetScope = "all"
     status: JobStatus
     current_stage: str
     records_processed: int

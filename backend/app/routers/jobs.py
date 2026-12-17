@@ -17,19 +17,25 @@ from backend.app.repositories.platform_repo import (
     ProjectRecord,
     UserRecord,
 )
-from backend.app.schemas.jobs import CreateJobRequest, ExecutionMode, JobResponse
+from backend.app.schemas.jobs import CreateJobRequest, DatasetScope, ExecutionMode, JobResponse
 
 router = APIRouter(tags=["jobs"])
 
 
 def _to_job_response(job: JobRecord) -> JobResponse:
     mode: ExecutionMode = "full" if job.execution_mode == "full" else "incremental"
+    scope: DatasetScope = (
+        job.dataset_scope
+        if job.dataset_scope in ("all", "products", "customers", "orders")
+        else "all"
+    )
     return JobResponse(
         job_id=job.job_id,
         workspace_id=job.workspace_id,
         project_id=job.project_id,
         run_id=job.run_id,
         execution_mode=mode,
+        dataset_scope=scope,
         status=job.status,
         current_stage=job.current_stage,
         records_processed=job.records_processed,
@@ -45,14 +51,22 @@ def _to_job_response(job: JobRecord) -> JobResponse:
     )
 
 
-def _validate_project_datasets_ready(datasets: list[DatasetRecord]) -> None:
+def _validate_project_datasets_ready(
+    datasets: list[DatasetRecord],
+    dataset_scope: DatasetScope = "all",
+) -> None:
     """Verify required datasets exist and are mapped before enqueueing an ETL job."""
     latest_by_type: dict[str, DatasetRecord] = {}
     for ds in datasets:
         if ds.dataset_type not in latest_by_type:
             latest_by_type[ds.dataset_type] = ds
 
-    for required_type in ("customers", "orders"):
+    if dataset_scope == "all":
+        required_types: tuple[str, ...] = ("customers", "orders")
+    else:
+        required_types = (dataset_scope,)
+
+    for required_type in required_types:
         ds = latest_by_type.get(required_type)
         if ds is None:
             raise HTTPException(
@@ -65,12 +79,13 @@ def _validate_project_datasets_ready(datasets: list[DatasetRecord]) -> None:
                 detail=f"Dataset '{required_type}' must be mapped before running the pipeline.",
             )
 
-    products_ds = latest_by_type.get("products")
-    if products_ds is not None and products_ds.status != "mapped":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded 'products' dataset must be mapped before running the pipeline.",
-        )
+    if dataset_scope == "all":
+        products_ds = latest_by_type.get("products")
+        if products_ds is not None and products_ds.status != "mapped":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded 'products' dataset must be mapped before running the pipeline.",
+            )
 
 
 @router.post(
@@ -85,13 +100,14 @@ def submit_etl_job(
     repo: PlatformRepository = Depends(get_platform_repo),
 ) -> JobResponse:
     datasets = repo.list_datasets(project.workspace_id, project.project_id)
-    _validate_project_datasets_ready(datasets)
+    _validate_project_datasets_ready(datasets, payload.dataset_scope)
 
     try:
         job = repo.create_job(
             workspace_id=project.workspace_id,
             project_id=project.project_id,
             execution_mode=payload.execution_mode,
+            dataset_scope=payload.dataset_scope,
         )
     except ActiveJobExistsError as exc:
         raise HTTPException(
