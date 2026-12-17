@@ -86,34 +86,37 @@ def generate() -> None:
         w.writeheader()
         w.writerows(customers)
 
-    # 3. orders.csv (1,000 order line items)
+    # 3. orders.csv (1,000 order line items across 500 consistent orders)
     orders = []
     prod_price = {p["product_id"]: p["unit_price"] for p in products}
     base_order_date = date(2025, 1, 1)
-    for item_id in range(1, 1001):
-        order_num = ((item_id - 1) // 2) + 1
+    item_id = 0
+    for order_num in range(1, 501):
         cust_id = f"CUST-{RNG.randint(1, 250):04d}"
-        prod_id = RNG.randint(1, 100)
         odate = base_order_date + timedelta(days=RNG.randint(0, 360))
-        qty = RNG.randint(1, 5)
-        uprice = prod_price[prod_id]
-        disc = round(uprice * qty * RNG.choice([0.0, 0.0, 0.05, 0.1]), 2)
+        order_status = RNG.choice(STATUSES)
         updated = datetime(odate.year, odate.month, odate.day, 12, 0, 0, tzinfo=timezone.utc)
-        orders.append({
-            "order_id": f"ORD-{order_num:05d}",
-            "order_item_id": item_id,
-            "customer_id": cust_id,
-            "product_id": prod_id,
-            "order_date": odate.isoformat(),
-            "quantity": qty,
-            "unit_price": uprice,
-            "discount_amount": disc,
-            "order_status": RNG.choice(STATUSES),
-            "updated_at": updated.isoformat(),
-        })
+        for _ in range(2):
+            item_id += 1
+            prod_id = RNG.randint(1, 100)
+            qty = RNG.randint(1, 5)
+            uprice = prod_price[prod_id]
+            disc = round(uprice * qty * RNG.choice([0.0, 0.0, 0.05, 0.1]), 2)
+            orders.append({
+                "order_id": f"ORD-{order_num:05d}",
+                "order_item_id": item_id,
+                "customer_id": cust_id,
+                "product_id": prod_id,
+                "order_date": odate.isoformat(),
+                "quantity": qty,
+                "unit_price": uprice,
+                "discount_amount": disc,
+                "order_status": order_status,
+                "updated_at": updated.isoformat(),
+            })
 
     with (OUT_DIR / "orders.csv").open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(orders[0].keys()))
+        w = csv.DictWriter(f, fieldnames=list(orders[0].keys()), lineterminator="\n")
         w.writeheader()
         w.writerows(orders)
 
@@ -140,14 +143,26 @@ def validate() -> None:
     assert len(cust_ids) == 250
     assert len(item_ids) == 1000
 
+    order_meta: dict[str, tuple[set[str], set[str], set[str]]] = {}
     for r in data["orders"]:
         assert r["customer_id"] in cust_ids
         assert int(r["product_id"]) in prod_ids
         assert int(r["quantity"]) > 0
         assert float(r["unit_price"]) > 0
         assert float(r["discount_amount"]) >= 0
+        oid = r["order_id"]
+        if oid not in order_meta:
+            order_meta[oid] = (set(), set(), set())
+        order_meta[oid][0].add(r["customer_id"])
+        order_meta[oid][1].add(r["order_date"])
+        order_meta[oid][2].add(r["order_status"])
 
-    print("VALIDATION_PASSED: products=100, customers=250, orders=1000, fk_integrity=100%")
+    for oid, (custs, dates, statuses) in order_meta.items():
+        assert len(custs) == 1, f"{oid} has multiple customers: {custs}"
+        assert len(dates) == 1, f"{oid} has multiple dates: {dates}"
+        assert len(statuses) == 1, f"{oid} has multiple statuses: {statuses}"
+
+    print(f"VALIDATION_PASSED: products=100, customers=250, orders=1000, unique_orders={len(order_meta)}, fk_integrity=100%, order_consistency=100%")
 
 
 if __name__ == "__main__":
