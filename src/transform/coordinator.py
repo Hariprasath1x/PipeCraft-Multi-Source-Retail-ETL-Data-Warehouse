@@ -45,6 +45,9 @@ def run_transformations(
     run_id: str | None = None,
     rejected_dir: Path | None = None,
     settings: Settings | None = None,
+    selected_sources: tuple[str, ...] = ("products", "customers", "orders"),
+    valid_customer_ids: set[Any] | None = None,
+    valid_product_ids: set[Any] | None = None,
 ) -> TransformationBatchResult:
     """Execute transformations in dependency order and quarantine rejected rows.
 
@@ -56,22 +59,60 @@ def run_transformations(
     cfg = settings or get_settings()
     resolved_run_id = run_id or generate_run_id()
 
-    logger.info("Starting transformation batch '%s'", resolved_run_id)
+    logger.info("Starting transformation batch '%s' (sources=%s)", resolved_run_id, selected_sources)
 
-    product_result = transform_products(raw_products)
-    valid_product_ids = set(product_result.cleaned_df["product_id"].tolist())
+    if "products" in selected_sources:
+        product_result = transform_products(raw_products)
+        resolved_product_ids = set(product_result.cleaned_df["product_id"].tolist())
+    else:
+        product_result = TransformResult(
+            source_name="products",
+            cleaned_df=pd.DataFrame(),
+            rejected_df=pd.DataFrame(),
+            input_count=0,
+            valid_count=0,
+            rejected_count=0,
+            rejection_summary={},
+        )
+        resolved_product_ids = valid_product_ids if valid_product_ids is not None else set()
 
-    customer_result = transform_customers(raw_customers_df)
-    valid_customer_ids = set(customer_result.cleaned_df["customer_id"].tolist())
+    if "customers" in selected_sources:
+        customer_result = transform_customers(raw_customers_df)
+        resolved_customer_ids = set(customer_result.cleaned_df["customer_id"].tolist())
+    else:
+        customer_result = TransformResult(
+            source_name="customers",
+            cleaned_df=pd.DataFrame(),
+            rejected_df=pd.DataFrame(),
+            input_count=0,
+            valid_count=0,
+            rejected_count=0,
+            rejection_summary={},
+        )
+        resolved_customer_ids = valid_customer_ids if valid_customer_ids is not None else set()
 
-    order_result = transform_orders(
-        raw_orders_df,
-        valid_customer_ids=valid_customer_ids,
-        valid_product_ids=valid_product_ids,
-    )
+    if "orders" in selected_sources:
+        order_result = transform_orders(
+            raw_orders_df,
+            valid_customer_ids=resolved_customer_ids,
+            valid_product_ids=resolved_product_ids,
+        )
+    else:
+        order_result = TransformResult(
+            source_name="orders",
+            cleaned_df=pd.DataFrame(),
+            rejected_df=pd.DataFrame(),
+            input_count=0,
+            valid_count=0,
+            rejected_count=0,
+            rejection_summary={},
+        )
 
     quarantine_paths: dict[str, Path | None] = {}
     for result in (product_result, customer_result, order_result):
+        if result.source_name not in selected_sources:
+            quarantine_paths[result.source_name] = None
+            continue
         quarantine_paths[result.source_name] = quarantine_records(
             rejected_df=result.rejected_df,
             source_name=result.source_name,

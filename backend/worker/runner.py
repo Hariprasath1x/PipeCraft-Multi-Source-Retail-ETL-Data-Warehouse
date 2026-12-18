@@ -628,6 +628,7 @@ def process_job(
             workspace_id=job.workspace_id,
             project_id=job.project_id,
             mode=mode,
+            dataset_scope=job.dataset_scope,
             owner_type="worker",
             job_id=job.job_id,
             use_test_db=config.use_test_db,

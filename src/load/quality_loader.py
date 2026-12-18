@@ -103,6 +103,7 @@ def persist_run_quality(
     job_id: int | None,
     batch: TransformationBatchResult,
     quarantine_keys: dict[str, str | None] | None = None,
+    selected_sources: tuple[str, ...] = ("products", "customers", "orders"),
 ) -> None:
     """Idempotently persist per-source quality summaries and rejected rows."""
     key_map = quarantine_keys or {}
@@ -110,6 +111,8 @@ def persist_run_quality(
     rejected_rows: list[dict[str, Any]] = []
 
     for result in (batch.products, batch.customers, batch.orders):
+        if result.source_name not in selected_sources:
+            continue
         source_rows.append(
             {
                 "workspace_id": workspace_id,

@@ -146,6 +146,10 @@ class _LeaseHeartbeatThread:
             )
 
 
+DatasetScope = Literal["all", "products", "customers", "orders"]
+VALID_DATASET_SCOPES = frozenset({"all", "products", "customers", "orders"})
+
+
 @dataclass(frozen=True)
 class ETLExecutionRequest:
     """Input contract for executing a workspace/project-scoped ETL batch."""
@@ -153,6 +157,7 @@ class ETLExecutionRequest:
     workspace_id: int = 1
     project_id: int = 1
     mode: RunMode = "incremental"
+    dataset_scope: DatasetScope = "all"
     owner_type: OwnerType = "cli"
     job_id: int | None = None
     use_test_db: bool = False
@@ -285,6 +290,18 @@ def resolve_lease_timing(
 
 def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
     """Execute a workspace/project-scoped ETL batch with fenced lease & atomic completion."""
+    if request.dataset_scope not in VALID_DATASET_SCOPES:
+        raise ValueError(f"Unsupported dataset_scope: {request.dataset_scope!r}")
+
+    selected_sources: tuple[str, ...] = (
+        ("products", "customers", "orders")
+        if request.dataset_scope == "all"
+        else (request.dataset_scope,)
+    )
+    run_products = "products" in selected_sources
+    run_customers = "customers" in selected_sources
+    run_orders = "orders" in selected_sources
+
     hb_interval = resolve_lease_timing(
         request.lease_ttl_seconds,
         request.heartbeat_interval_seconds,
@@ -355,42 +372,78 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
         _notify_stage("extracting")
 
         # Read watermarks (read-only) before extraction/filtering
+        wm_products = None
+        wm_customers = None
+        wm_orders = None
+        existing_customer_ids: set[Any] | None = None
+        existing_product_ids: set[Any] | None = None
         with engine.begin() as wm_conn:
             if request.mode == "incremental":
-                wm_products = get_watermark(
-                    wm_conn, "products", request.workspace_id, request.project_id
-                )
-                wm_customers = get_watermark(
-                    wm_conn, "customers", request.workspace_id, request.project_id
-                )
-                wm_orders = get_watermark(
-                    wm_conn, "orders", request.workspace_id, request.project_id
-                )
-            else:
-                wm_products = None
-                wm_customers = None
-                wm_orders = None
+                if run_products:
+                    wm_products = get_watermark(
+                        wm_conn, "products", request.workspace_id, request.project_id
+                    )
+                if run_customers:
+                    wm_customers = get_watermark(
+                        wm_conn, "customers", request.workspace_id, request.project_id
+                    )
+                if run_orders:
+                    wm_orders = get_watermark(
+                        wm_conn, "orders", request.workspace_id, request.project_id
+                    )
+            if request.dataset_scope == "orders":
+                existing_customer_ids = {
+                    r[0]
+                    for r in wm_conn.execute(
+                        text(
+                            "SELECT customer_id FROM warehouse.dim_customers "
+                            "WHERE workspace_id = :ws AND project_id = :proj"
+                        ),
+                        {"ws": request.workspace_id, "proj": request.project_id},
+                    ).fetchall()
+                }
+                existing_product_ids = {
+                    r[0]
+                    for r in wm_conn.execute(
+                        text(
+                            "SELECT product_id FROM warehouse.dim_products "
+                            "WHERE workspace_id = :ws AND project_id = :proj"
+                        ),
+                        {"ws": request.workspace_id, "proj": request.project_id},
+                    ).fetchall()
+                }
 
         # Extract inputs
-        raw_products, prod_count = _prepare_product_input(
-            request.products_csv_path, request.product_column_mapping, cfg
-        )
-        cust_df, cust_count = _extract_and_map_csv(
-            request.customers_csv_path,
-            request.customer_column_mapping,
-            "customers",
-            REQUIRED_CUSTOMER_COLUMNS,
-            extract_customers_csv,
-            cfg,
-        )
-        ord_df, ord_count = _extract_and_map_csv(
-            request.orders_csv_path,
-            request.order_column_mapping,
-            "orders",
-            REQUIRED_ORDER_COLUMNS,
-            extract_orders_csv,
-            cfg,
-        )
+        if run_products:
+            raw_products, prod_count = _prepare_product_input(
+                request.products_csv_path, request.product_column_mapping, cfg
+            )
+        else:
+            raw_products, prod_count = [], 0
+
+        if run_customers:
+            cust_df, cust_count = _extract_and_map_csv(
+                request.customers_csv_path,
+                request.customer_column_mapping,
+                "customers",
+                REQUIRED_CUSTOMER_COLUMNS,
+                extract_customers_csv,
+                cfg,
+            )
+        else:
+            cust_df, cust_count = pd.DataFrame(), 0
+
+        if run_orders:
+            ord_df, ord_count = _extract_and_map_csv(
+                request.orders_csv_path,
+                request.order_column_mapping,
+                "orders",
+                REQUIRED_ORDER_COLUMNS,
+                extract_orders_csv,
+                cfg,
+            )
+        else:
+            ord_df, ord_count = pd.DataFrame(), 0
         extracted_counts = {
             "products": prod_count,
             "customers": cust_count,
@@ -419,6 +472,9 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
             raw_orders_df=ord_df,
             run_id=run_code,
             settings=cfg,
+            selected_sources=selected_sources,
+            valid_customer_ids=existing_customer_ids,
+            valid_product_ids=existing_product_ids,
         )
         valid_counts = {
             "products": batch.products.valid_count,
@@ -506,6 +562,8 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                 ("customers", inc_customers, "source_updated_at", wm_customers),
                 ("orders", inc_orders, "updated_at", wm_orders),
             ):
+                if source_name not in selected_sources:
+                    continue
                 new_wm = max_source_timestamp(df, ts_col)
                 if new_wm is not None:
                     upsert_watermark(
@@ -552,6 +610,7 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                     job_id=request.job_id,
                     batch=batch,
                     quarantine_keys=quarantine_keys,
+                    selected_sources=selected_sources,
                 )
             release_project_lease(load_conn, lease)
 
