@@ -235,3 +235,54 @@ def test_missing_storage_object_raises_job_validation_error(tmp_path: Path) -> N
         _resolve_job_inputs(
             engine, _make_job("products"), storage, tmp_path  # type: ignore[arg-type]
         )
+
+
+def test_resolve_job_inputs_enforces_workspace_and_project_isolation(tmp_path: Path) -> None:
+    captured_sql: list[str] = []
+
+    class _FilteringFakeEngine:
+        def __init__(self, rows: list[SimpleNamespace]) -> None:
+            self._rows = rows
+
+        def connect(self):
+            rows = self._rows
+
+            class _Conn:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def execute(self, stmt):
+                    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+                    captured_sql.append(compiled)
+                    filtered = [
+                        r
+                        for r in rows
+                        if f"workspace_id = {r.workspace_id}" in compiled
+                        and f"project_id = {r.project_id}" in compiled
+                    ]
+                    return SimpleNamespace(all=lambda: filtered)
+
+            return _Conn()
+
+    engine = _FilteringFakeEngine(
+        [
+            _make_dataset_row(99, "products", "mapped", workspace_id=2, project_id=99),
+            _make_dataset_row(98, "products", "mapped", workspace_id=9, project_id=2),
+            _make_dataset_row(1, "products", "mapped", workspace_id=2, project_id=2),
+        ]
+    )
+    storage = _FakeStorage()
+
+    p_path, _, c_path, _, o_path, _ = _resolve_job_inputs(
+        engine, _make_job("products", workspace_id=2, project_id=2), storage, tmp_path  # type: ignore[arg-type]
+    )
+
+    assert p_path == tmp_path / "products.csv"
+    assert c_path is None and o_path is None
+    assert storage.downloaded_keys == ["ws/2/proj/2/products_1.csv"]
+    assert len(captured_sql) == 1
+    assert "workspace_id = 2" in captured_sql[0]
+    assert "project_id = 2" in captured_sql[0]
