@@ -331,3 +331,80 @@ def test_worker_process_job_passes_dataset_scope_to_etl_request(
 
     assert len(captured_requests) == 1
     assert captured_requests[0].dataset_scope == "products"
+
+
+def test_load_staging_tables_respects_selected_sources() -> None:
+    from src.load.staging_loader import (
+        load_staging_tables,
+        stg_customers_table,
+        stg_orders_table,
+        stg_products_table,
+    )
+
+    class _RecordingConn:
+        def __init__(self) -> None:
+            self.sqls: list[str] = []
+
+        def execute(self, stmt, params=None):
+            self.sqls.append(str(stmt))
+            return None
+
+    def _one_row_df(table) -> pd.DataFrame:
+        cols = [c.name for c in table.columns if c.name not in {"workspace_id", "project_id"}]
+        return pd.DataFrame([{c: 1 for c in cols}])
+
+    prod_df = _one_row_df(stg_products_table)
+    cust_df = _one_row_df(stg_customers_table)
+    ord_df = _one_row_df(stg_orders_table)
+
+    # 1. Products-only
+    conn_p = _RecordingConn()
+    res_p = load_staging_tables(
+        conn_p, prod_df, cust_df, ord_df, workspace_id=2, project_id=2, selected_sources=("products",)  # type: ignore[arg-type]
+    )
+    assert res_p == {"products": 1, "customers": 0, "orders": 0}
+    assert any("staging.stg_products" in s and "DELETE" in s for s in conn_p.sqls)
+    assert any("staging.stg_products" in s and "INSERT" in s for s in conn_p.sqls)
+    assert not any("stg_customers" in s or "stg_orders" in s for s in conn_p.sqls)
+
+    # 2. Customers-only
+    conn_c = _RecordingConn()
+    res_c = load_staging_tables(
+        conn_c, prod_df, cust_df, ord_df, workspace_id=2, project_id=2, selected_sources=("customers",)  # type: ignore[arg-type]
+    )
+    assert res_c == {"products": 0, "customers": 1, "orders": 0}
+    assert any("staging.stg_customers" in s for s in conn_c.sqls)
+    assert not any("stg_products" in s or "stg_orders" in s for s in conn_c.sqls)
+
+    # 3. Orders-only
+    conn_o = _RecordingConn()
+    res_o = load_staging_tables(
+        conn_o, prod_df, cust_df, ord_df, workspace_id=2, project_id=2, selected_sources=("orders",)  # type: ignore[arg-type]
+    )
+    assert res_o == {"products": 0, "customers": 0, "orders": 1}
+    assert any("staging.stg_orders" in s for s in conn_o.sqls)
+    assert not any("stg_products" in s or "stg_customers" in s for s in conn_o.sqls)
+
+    # 4. All-scope
+    conn_all = _RecordingConn()
+    res_all = load_staging_tables(conn_all, prod_df, cust_df, ord_df, workspace_id=2, project_id=2)  # type: ignore[arg-type]
+    assert res_all == {"products": 1, "customers": 1, "orders": 1}
+    assert any("stg_products" in s for s in conn_all.sqls)
+    assert any("stg_customers" in s for s in conn_all.sqls)
+    assert any("stg_orders" in s for s in conn_all.sqls)
+
+    # 5. Empty selected DataFrame clears only its selected table
+    conn_empty = _RecordingConn()
+    res_empty = load_staging_tables(
+        conn_empty,
+        pd.DataFrame(),
+        cust_df,
+        ord_df,
+        workspace_id=2,
+        project_id=2,
+        selected_sources=("products",),  # type: ignore[arg-type]
+    )
+    assert res_empty == {"products": 0, "customers": 0, "orders": 0}
+    assert any("staging.stg_products" in s and "DELETE" in s for s in conn_empty.sqls)
+    assert not any("INSERT" in s for s in conn_empty.sqls)
+    assert not any("stg_customers" in s or "stg_orders" in s for s in conn_empty.sqls)

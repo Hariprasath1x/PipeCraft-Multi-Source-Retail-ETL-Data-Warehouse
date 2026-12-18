@@ -152,31 +152,44 @@ def load_staging_tables(
     orders_df: pd.DataFrame,
     workspace_id: int = 1,
     project_id: int = 1,
+    selected_sources: tuple[str, ...] = ("products", "customers", "orders"),
 ) -> dict[str, int]:
-    """Refresh all three staging tables for a workspace/project inside the caller's tx."""
-    products_count = _load_single_staging_table(
-        conn,
-        stg_products_table,
-        products_df,
-        [c.name for c in stg_products_table.columns if c.name not in {"workspace_id", "project_id"}],
-        workspace_id=workspace_id,
-        project_id=project_id,
+    """Refresh selected staging tables for a workspace/project inside the caller's tx."""
+    products_count = (
+        _load_single_staging_table(
+            conn,
+            stg_products_table,
+            products_df,
+            [c.name for c in stg_products_table.columns if c.name not in {"workspace_id", "project_id"}],
+            workspace_id=workspace_id,
+            project_id=project_id,
+        )
+        if "products" in selected_sources
+        else 0
     )
-    customers_count = _load_single_staging_table(
-        conn,
-        stg_customers_table,
-        customers_df,
-        [c.name for c in stg_customers_table.columns if c.name not in {"workspace_id", "project_id"}],
-        workspace_id=workspace_id,
-        project_id=project_id,
+    customers_count = (
+        _load_single_staging_table(
+            conn,
+            stg_customers_table,
+            customers_df,
+            [c.name for c in stg_customers_table.columns if c.name not in {"workspace_id", "project_id"}],
+            workspace_id=workspace_id,
+            project_id=project_id,
+        )
+        if "customers" in selected_sources
+        else 0
     )
-    orders_count = _load_single_staging_table(
-        conn,
-        stg_orders_table,
-        orders_df,
-        [c.name for c in stg_orders_table.columns if c.name not in {"workspace_id", "project_id"}],
-        workspace_id=workspace_id,
-        project_id=project_id,
+    orders_count = (
+        _load_single_staging_table(
+            conn,
+            stg_orders_table,
+            orders_df,
+            [c.name for c in stg_orders_table.columns if c.name not in {"workspace_id", "project_id"}],
+            workspace_id=workspace_id,
+            project_id=project_id,
+        )
+        if "orders" in selected_sources
+        else 0
     )
     return {
         "products": products_count,

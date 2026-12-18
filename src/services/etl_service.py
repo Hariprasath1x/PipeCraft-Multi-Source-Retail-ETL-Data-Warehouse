@@ -531,6 +531,7 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                 orders_df=batch.orders.cleaned_df,
                 workspace_id=request.workspace_id,
                 project_id=request.project_id,
+                selected_sources=selected_sources,
             )
 
             inc_products = filter_incremental_records(
