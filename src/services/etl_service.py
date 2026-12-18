@@ -722,6 +722,7 @@ def execute_etl_batch(request: ETLExecutionRequest) -> ETLRunSummary:
                         job_id=request.job_id,
                         batch=batch,
                         quarantine_keys=quarantine_keys,
+                        selected_sources=selected_sources,
                     )
                 if lease is not None:
                     release_project_lease(fail_conn, lease)

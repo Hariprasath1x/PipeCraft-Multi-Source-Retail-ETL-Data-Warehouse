@@ -52,7 +52,7 @@ class _FakeConn:
             return SimpleNamespace(fetchall=lambda: [(c,) for c in self._dim_customers])
         if "FROM warehouse.dim_products" in sql:
             return SimpleNamespace(fetchall=lambda: [(p,) for p in self._dim_products])
-        return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None)
+        return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None, scalar_one_or_none=lambda: None)
 
 
 class _FakeBegin:
@@ -408,3 +408,37 @@ def test_load_staging_tables_respects_selected_sources() -> None:
     assert any("staging.stg_products" in s and "DELETE" in s for s in conn_empty.sqls)
     assert not any("INSERT" in s for s in conn_empty.sqls)
     assert not any("stg_customers" in s or "stg_orders" in s for s in conn_empty.sqls)
+
+
+@pytest.mark.parametrize("scope", ["products", "orders"])
+def test_failed_run_preserves_selected_sources_in_quality_persistence(
+    monkeypatch, tmp_path: Path, scope: str
+) -> None:
+    calls: dict = {}
+    _patch_etl_infra(monkeypatch, _FakeEngine(dim_customers=["CUST-1"], dim_products=[101]), calls)
+
+    # Trigger failure after transformation (during staging load, before TX 2 commit)
+    def _fail_staging(*args, **kwargs):
+        raise RuntimeError("simulated staging failure")
+
+    monkeypatch.setattr("src.services.etl_service.load_staging_tables", _fail_staging)
+    monkeypatch.setattr("src.services.etl_service.get_run_status", lambda *a, **k: "running")
+
+    products_csv = _write_products_csv(tmp_path / "products.csv")
+    orders_csv = _write_orders_csv(tmp_path / "orders.csv")
+
+    with pytest.raises(RuntimeError, match="simulated staging failure"):
+        execute_etl_batch(
+            ETLExecutionRequest(
+                workspace_id=2,
+                project_id=2,
+                mode="full",
+                dataset_scope=scope,  # type: ignore[arg-type]
+                products_csv_path=products_csv if scope == "products" else None,
+                orders_csv_path=orders_csv if scope == "orders" else None,
+                order_column_mapping={"order_id": "order_id"} if scope == "orders" else None,
+                persist_quality_details=True,
+            )
+        )
+
+    assert calls["quality_sources"] == (scope,)
