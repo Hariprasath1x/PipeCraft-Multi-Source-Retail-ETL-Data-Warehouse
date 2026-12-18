@@ -466,8 +466,21 @@ def _resolve_job_inputs(
     job: JobRecord,
     storage: StorageBackend,
     work_dir: Path,
-) -> tuple[Path | None, dict[str, str] | None, Path, dict[str, str], Path, dict[str, str]]:
+) -> tuple[
+    Path | None,
+    dict[str, str] | None,
+    Path | None,
+    dict[str, str] | None,
+    Path | None,
+    dict[str, str] | None,
+]:
     """Resolve mapped dataset CSVs into an isolated temporary directory via StorageBackend."""
+    scope = job.dataset_scope
+    if scope not in {"all", "products", "customers", "orders"}:
+        raise JobValidationError(
+            f"Unsupported dataset_scope '{scope}' for project {job.project_id}."
+        )
+
     stmt = (
         select(datasets_table)
         .where(
@@ -485,7 +498,8 @@ def _resolve_job_inputs(
         if ds.dataset_type not in latest:
             latest[ds.dataset_type] = ds
 
-    for required_type in ("customers", "orders"):
+    required_types = ("customers", "orders") if scope == "all" else (scope,)
+    for required_type in required_types:
         if required_type not in latest:
             raise JobValidationError(
                 f"Missing required '{required_type}' dataset for project {job.project_id}."
@@ -496,13 +510,12 @@ def _resolve_job_inputs(
                 f"Dataset '{required_type}' is not mapped (status={ds.status})."  # type: ignore[attr-defined]
             )
 
-    customers_ds = latest["customers"]
-    orders_ds = latest["orders"]
-    products_ds = latest.get("products")
-    if products_ds is not None and products_ds.status != "mapped":  # type: ignore[attr-defined]
-        raise JobValidationError(
-            f"Uploaded 'products' dataset is not mapped (status={products_ds.status})."  # type: ignore[attr-defined]
-        )
+    if scope == "all":
+        products_ds = latest.get("products")
+        if products_ds is not None and products_ds.status != "mapped":  # type: ignore[attr-defined]
+            raise JobValidationError(
+                f"Uploaded 'products' dataset is not mapped (status={products_ds.status})."  # type: ignore[attr-defined]
+            )
 
     def _stage_csv(dataset_type: str, storage_key: str, label: str) -> Path:
         target = work_dir / f"{dataset_type}.csv"
@@ -511,22 +524,36 @@ def _resolve_job_inputs(
         except (StorageObjectNotFoundError, FileNotFoundError) as exc:
             raise JobValidationError(f"{label} CSV file is missing from storage.") from exc
 
-    customers_path = _stage_csv("customers", customers_ds.storage_key, "Customers")  # type: ignore[attr-defined]
-    orders_path = _stage_csv("orders", orders_ds.storage_key, "Orders")  # type: ignore[attr-defined]
-
     products_path: Path | None = None
     products_mapping: dict[str, str] | None = None
-    if products_ds is not None:
-        products_path = _stage_csv("products", products_ds.storage_key, "Products")  # type: ignore[attr-defined]
-        products_mapping = dict(products_ds.column_mapping)  # type: ignore[attr-defined]
+    customers_path: Path | None = None
+    customers_mapping: dict[str, str] | None = None
+    orders_path: Path | None = None
+    orders_mapping: dict[str, str] | None = None
+
+    if scope in {"all", "products"}:
+        products_ds = latest.get("products")
+        if products_ds is not None:
+            products_path = _stage_csv("products", products_ds.storage_key, "Products")  # type: ignore[attr-defined]
+            products_mapping = dict(products_ds.column_mapping)  # type: ignore[attr-defined]
+
+    if scope in {"all", "customers"}:
+        customers_ds = latest["customers"]
+        customers_path = _stage_csv("customers", customers_ds.storage_key, "Customers")  # type: ignore[attr-defined]
+        customers_mapping = dict(customers_ds.column_mapping)  # type: ignore[attr-defined]
+
+    if scope in {"all", "orders"}:
+        orders_ds = latest["orders"]
+        orders_path = _stage_csv("orders", orders_ds.storage_key, "Orders")  # type: ignore[attr-defined]
+        orders_mapping = dict(orders_ds.column_mapping)  # type: ignore[attr-defined]
 
     return (
         products_path,
         products_mapping,
         customers_path,
-        dict(customers_ds.column_mapping),  # type: ignore[attr-defined]
+        customers_mapping,
         orders_path,
-        dict(orders_ds.column_mapping),  # type: ignore[attr-defined]
+        orders_mapping,
     )
 
 
